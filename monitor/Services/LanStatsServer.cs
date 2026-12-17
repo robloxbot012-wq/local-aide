@@ -1131,6 +1131,69 @@ public sealed class LanStatsServer : IDisposable
     private GpuInfo _lastValidGpu = new();
     private int _gpuMissStreak = 0;
 
+    private int _livenessInFlight = 0;
+    private int _livenessFailStreak = 0;
+    private DateTime _lastLivenessProbeUtc = DateTime.UtcNow;
+    private readonly HttpClient _livenessHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
+
+    private async Task CheckInferenceLivenessAsync(CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || IsTrainingOrQuietLocked()) return;
+        if (!_ollamaOnline || _latestModels.Count == 0 || _latestGpu.UtilizationPct >= 5) return;
+        if (Interlocked.CompareExchange(ref _livenessInFlight, 1, 0) != 0) return;
+        _lastLivenessProbeUtc = DateTime.UtcNow;
+        try
+        {
+            var bodyJson = JsonSerializer.Serialize(new
+            {
+                model = ResolvePrewarmModelName(),
+                messages = new[] { new { role = "user", content = "1" } },
+                stream = false,
+                think = false,
+                keep_alive = "60m",
+                options = new { num_predict = 1, temperature = 0 }
+            });
+            using var content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
+            using var resp = await _livenessHttp.PostAsync("http://127.0.0.1:11434/api/chat", content, ct);
+            if (resp.IsSuccessStatusCode)
+            {
+                _livenessFailStreak = 0;
+                return;
+            }
+            _livenessFailStreak++;
+        }
+        catch
+        {
+            if (ct.IsCancellationRequested || IsTrainingOrQuietLocked()) return;
+            if (_latestGpu.UtilizationPct < 5)
+                _livenessFailStreak++;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _livenessInFlight, 0);
+        }
+
+        if (_livenessFailStreak >= 2 && !IsTrainingOrQuietLocked() && _latestGpu.UtilizationPct < 5 &&
+            (DateTime.UtcNow - _lastRecoveryAttemptUtc).TotalSeconds >= 60)
+        {
+            _livenessFailStreak = 0;
+            try
+            {
+                foreach (var pname in new[] { "llama-server", "ollama" })
+                {
+                    foreach (var p in Process.GetProcessesByName(pname))
+                    {
+                        try { p.Kill(entireProcessTree: true); } catch { }
+                        finally { p.Dispose(); }
+                    }
+                }
+            }
+            catch { }
+            await Task.Delay(1500, ct);
+            await RecoverOllamaAfterStopAsync(ct);
+        }
+    }
+
     private async Task HardwarePollLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -1144,6 +1207,7 @@ public sealed class LanStatsServer : IDisposable
                 {
                     if (!_ollamaOnline)
                     {
+                        _livenessFailStreak = 0;
                         _ollamaOfflineStreak++;
                         if (_ollamaOfflineStreak >= 10 && (DateTime.UtcNow - _lastRecoveryAttemptUtc).TotalSeconds >= 30)
                         {
@@ -1159,11 +1223,18 @@ public sealed class LanStatsServer : IDisposable
                         {
                             _ = Task.Run(() => PrewarmQwen4Async(ct), ct);
                         }
+                        else if (_latestModels.Count > 0 && _latestGpu.UtilizationPct < 5 &&
+                            (DateTime.UtcNow - _lastLivenessProbeUtc).TotalSeconds >= 60 &&
+                            GetSnapshot().ActiveSlots == 0)
+                        {
+                            _ = Task.Run(() => CheckInferenceLivenessAsync(ct), ct);
+                        }
                     }
                 }
                 else
                 {
                     _ollamaOfflineStreak = 0;
+                    _livenessFailStreak = 0;
                 }
             }
             catch { }
@@ -1639,6 +1710,7 @@ public sealed class LanStatsServer : IDisposable
         try { _listener?.Stop(); } catch { }
         _http.Dispose();
         _prewarmHttp.Dispose();
+        _livenessHttp.Dispose();
         _cts.Dispose();
     }
 }
