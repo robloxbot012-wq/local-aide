@@ -30,9 +30,9 @@ Routes heavy code reading, search, git diffs, summaries, batched edits, and back
 - `"test_fix_loop"`: Closed-loop test runner and iterative fixer (`command`, `cwd`, `files`, `maxIters`).
 - `"git"`: Stage, draft commit message, commit, push, or inspect status (`repoDir`, `action`: `"status"|"commit"|"push"|"commit_and_push"`, `files`, `message`, `remote`, `branch`).
 
-### 3. `local_agent` (Up to 4 Parallel Local Workers)
+### 3. `local_agent` (Up to 5 Parallel Local Workers)
 `action` (required):
-- `"start"`: Launch up to 4 background `qwen4` workers (`tasks`: `[{ name, prompt, owns, workspace, maxSteps }]`).
+- `"start"`: Launch up to 5 background `qwen4` workers (`tasks`: `[{ name, prompt, owns, workspace, maxSteps }]`).
 - `"status"`: Check running/finished jobs (`jobIds`).
 - `"wait"`: Block up to 50s until `"any"` or `"all"` jobs finish (`jobIds`, `waitMode`, `timeoutSec`).
 - `"swarm"`: Run up to 3 one-shot parallel prompts (`tasks`: `[{ name, prompt, files }]`, `systemPrompt`).
@@ -41,11 +41,12 @@ Routes heavy code reading, search, git diffs, summaries, batched edits, and back
 - `guard-read-hook.mjs`: Allows reads `<=350` lines (full) or `<=250` lines (ranged); clamps larger Antigravity reads to 200 lines; fails open on outage, lockout, or timeout.
 - `guard-write-hook.mjs`: Allows all incremental edits and new files `<=150` lines; blocks large un-offloaded writes when ServerPC is online.
 - `guard-command-hook.mjs`: Routes workspace grep/diff/build/commit to local tools and caps `cat`/`Get-Content`/`docker logs` cleanly on both Windows and POSIX.
-- `guard-swarm-hook.mjs`: Enforces Stage 1 (4 local agents first) and Stage 2 (dynamic routing + 1-tier cloud step-down).
+- `guard-swarm-hook.mjs`: Enforces Stage 1 (5 local agents first) and Stage 2 (dynamic routing + 1-tier cloud step-down).
 - `post-compress-hook.mjs`: Archives outputs `>2KB` to `state/tool-cache/` and distills verbose outputs while preserving short `<=120`-line source reads verbatim.
 
 ## Operations & Troubleshooting
 - **Health & Drift Diagnostics:** `node scripts/doctor.mjs` (or `--offline`, `--json`, or `local-aide.ps1 -Doctor`).
+- **Engine Switch / Rollback (ServerPC):** `node engine/switch-engine.mjs --engine llama-server` (5 unified-KV slots via `llama-router.mjs` on `:11434`) or `--engine ollama` for 1-command rollback.
 - **Publish Verified NAS Mirror:** `node scripts/sync-to-nas.mjs --prune` then `node monitor/verify-mirror.mjs`.
 - **Re-configure IDE Hooks Safely (Merge-Only):** `node scripts/install-config.mjs --root <local-aide-dir>`.
 - **Disable Post-Compress Temporarily:** `LOCAL_AIDE_DISABLE_POST_COMPRESS=1`.

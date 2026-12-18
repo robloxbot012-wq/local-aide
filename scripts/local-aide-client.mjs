@@ -1128,7 +1128,7 @@ export async function runLocalAide(input = {}) {
     recordLocalFailure("all local-aide slots busy", { immediateOpen: false });
     return {
       isError: true,
-      text: `local-aide: all 4 local-aide slots busy (failed fast after ${Math.max(1, Math.round(slotWaitMs / 1000))}s) — proceed directly on the cloud model.`,
+      text: `local-aide: all ${MAX_SLOTS} local-aide slots busy (failed fast after ${Math.max(1, Math.round(slotWaitMs / 1000))}s) — proceed directly on the cloud model.`,
     };
   }
 

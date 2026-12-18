@@ -254,10 +254,10 @@ async function main() {
   assert.ok(agentTool?.inputSchema?.properties?.waitMode, "local_agent missing waitMode parameter");
   const statusOutMeta = callMcp({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "local_agent", arguments: { action: "status" } } });
   const statusJsonMeta = JSON.parse(statusOutMeta.result.content[0].text);
-  assert.equal(statusJsonMeta.maxSlots, 4, "local_agent(status) must report maxSlots === 4");
+  assert.equal(statusJsonMeta.maxSlots, 5, "local_agent(status) must report maxSlots === 5");
   assert.equal(typeof statusJsonMeta.freeSlots, "number", "local_agent(status) must report numeric freeSlots");
   const statusOutLeg = callMcp({ jsonrpc: "2.0", id: 51, method: "tools/call", params: { name: "local_agent_status", arguments: {} } });
-  assert.equal(JSON.parse(statusOutLeg.result.content[0].text).maxSlots, 4, "legacy local_agent_status must report maxSlots === 4");
+  assert.equal(JSON.parse(statusOutLeg.result.content[0].text).maxSlots, 5, "legacy local_agent_status must report maxSlots === 5");
   console.log("PASS 7: 4-slot concurrency and slot-freed waitMode schema (meta + legacy) verified");
 
   // 8. Normalized SHA256 Cache + 7-Day TTL + LRU Eviction

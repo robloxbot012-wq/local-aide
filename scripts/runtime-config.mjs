@@ -100,27 +100,45 @@ export function invalidateEndpointCache() {
   _monitorEndpointCache = null;
 }
 
+let _detectedMcpClientName = "";
+
+export function setDetectedMcpClientName(name = "") {
+  const s = String(name || "").trim();
+  if (!s) return;
+  _detectedMcpClientName = s;
+  if (!process.env.LOCAL_AIDE_MCP_CLIENT) {
+    process.env.LOCAL_AIDE_MCP_CLIENT = s;
+  }
+}
+
+function classifyClientHint(raw = "") {
+  const v = String(raw || "").trim().toLowerCase();
+  if (!v) return "";
+  if (v === "antigravity" || v === "agy" || v === "gemini" || v.includes("antigravity") || v.includes("gemini")) return "antigravity";
+  if (v === "grok" || v === "grok-build" || v === "grok_build" || v === "grokbuild" || v.includes("grok") || v.includes("xai")) return "grok";
+  if (v === "cursor" || v.includes("cursor")) return "cursor";
+  if (v === "cli" || v === "terminal" || v === "shell") return "cli";
+  return "";
+}
+
 export function detectCallerPlatform(explicitPlatform = "") {
-  const direct = String(explicitPlatform || process.env.LOCAL_AIDE_PLATFORM || "").trim().toLowerCase();
-  if (direct === "antigravity" || direct === "agy") return "antigravity";
-  if (direct === "cursor") return "cursor";
-  if (direct === "cli" || direct === "terminal" || direct === "shell") return "cli";
+  const direct = classifyClientHint(explicitPlatform || process.env.LOCAL_AIDE_PLATFORM || "");
+  if (direct) return direct;
 
   const argv = Array.isArray(process.argv) ? process.argv : [];
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i] || "");
     if (arg === "--platform" && argv[i + 1]) {
-      const v = String(argv[i + 1]).trim().toLowerCase();
-      if (v === "antigravity" || v === "agy") return "antigravity";
-      if (v === "cursor") return "cursor";
-      if (v === "cli") return "cli";
+      const v = classifyClientHint(argv[i + 1]);
+      if (v) return v;
     } else if (arg.startsWith("--platform=")) {
-      const v = arg.slice("--platform=".length).trim().toLowerCase();
-      if (v === "antigravity" || v === "agy") return "antigravity";
-      if (v === "cursor") return "cursor";
-      if (v === "cli") return "cli";
+      const v = classifyClientHint(arg.slice("--platform=".length));
+      if (v) return v;
     }
   }
+
+  const mcpHint = classifyClientHint(_detectedMcpClientName || process.env.LOCAL_AIDE_MCP_CLIENT || "");
+  if (mcpHint) return mcpHint;
 
   if (
     process.env.ANTIGRAVITY_CONVERSATION_ID ||
@@ -131,6 +149,17 @@ export function detectCallerPlatform(explicitPlatform = "") {
     process.env.AGY_AGENT_ID
   ) {
     return "antigravity";
+  }
+
+  if (
+    process.env.GROK_SESSION_ID ||
+    process.env.GROK_AGENT_ID ||
+    process.env.GROK_CLI ||
+    process.env.GROK_BUILD ||
+    process.env.XAI_AGENT ||
+    String(process.env.TERM_PROGRAM || "").toLowerCase().includes("grok")
+  ) {
+    return "grok";
   }
 
   if (
@@ -146,6 +175,14 @@ export function detectCallerPlatform(explicitPlatform = "") {
     return "cursor";
   }
 
+  return "cli";
+}
+
+export function getCallerTag(explicitPlatform = "") {
+  const p = detectCallerPlatform(explicitPlatform);
+  if (p === "antigravity") return "gemini";
+  if (p === "grok") return "grok";
+  if (p === "cursor") return "cursor";
   return "cli";
 }
 

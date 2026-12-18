@@ -155,13 +155,13 @@ try {
   }
   const maxStepsDesc = agentTool?.inputSchema?.properties?.tasks?.items?.properties?.maxSteps?.description || "";
   assert(maxStepsDesc.includes("60"), `Expected local_agent maxSteps schema to mention 60, got: ${maxStepsDesc}`);
-  assert((agentTool?.description || "").includes("4"), `Expected local_agent description to mention 4 parallel slots`);
+  assert((agentTool?.description || "").includes("5"), `Expected local_agent description to mention 5 parallel slots`);
   assert(Boolean(agentTool?.inputSchema?.properties?.waitMode), `Expected local_agent schema to expose waitMode`);
 
   for (const [label, resp] of [["local_agent(status)", metaStatusResp], ["legacy local_agent_status", legacyStatusResp]]) {
     const statusPayload = JSON.parse(resp.result.content[0].text);
     const diagAgent = statusPayload.agents?.[0];
-    assert(statusPayload.maxSlots === 4, `${label}: expected maxSlots === 4`);
+    assert(statusPayload.maxSlots === 5, `${label}: expected maxSlots === 5`);
     assert(diagAgent?.jobId === diagJobId, `${label}: expected diag agent ${diagJobId}, got ${JSON.stringify(diagAgent)}`);
     assert(diagAgent.lastToolError === "search: (no matches)", `${label}: expected lastToolError surfaced`);
     assert(

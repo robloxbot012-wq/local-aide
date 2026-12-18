@@ -210,16 +210,23 @@ export async function runDoctor({
   } else {
     const ep = await resolveOllamaEndpoint({ bypassCache: true });
     if (ep) {
-      const tags = await httpRequestJson(`${ep.ollamaBaseUrl}/api/tags`, { headers: ep.headers, timeoutMs: 2500 });
+      const [tags, routerSt] = await Promise.all([
+        httpRequestJson(`${ep.ollamaBaseUrl}/api/tags`, { headers: ep.headers, timeoutMs: 2500 }),
+        httpRequestJson(`${ep.ollamaBaseUrl}/router/status`, { headers: ep.headers, timeoutMs: 1500 }),
+      ]);
       const targetModel = getModelName();
       const hasModel = Array.isArray(tags.json?.models) && tags.json.models.some((m) => String(m?.name || "") === targetModel);
+      const busySlots = Array.isArray(routerSt.json?.slots) ? routerSt.json.slots.filter((s) => s?.busy).length : 0;
+      const engineTag = routerSt.ok && routerSt.json?.engine
+        ? `llama-router (${routerSt.json.engine}, ${routerSt.json.maxSlots || 5} slots, ${busySlots} busy)`
+        : "Ollama";
       add(
         "endpoints.ollama",
         "runtime",
         tags.ok && hasModel ? "pass" : "warn",
         tags.ok
-          ? `Ollama reachable via ${ep.mode} (${ep.ollamaBaseUrl}); model ${targetModel} ${hasModel ? "present" : "NOT listed"}`
-          : `Ollama TCP reachable at ${ep.ollamaBaseUrl} but /api/tags failed (status=${tags.status})`
+          ? `${engineTag} reachable via ${ep.mode} (${ep.ollamaBaseUrl}); model ${targetModel} ${hasModel ? "present" : "NOT listed"}`
+          : `Inference TCP reachable at ${ep.ollamaBaseUrl} but /api/tags failed (status=${tags.status})`
       );
     } else {
       add("endpoints.ollama", "runtime", "warn", `Ollama unreachable (checked LAN [${getLanHosts().join(", ")}]${getRemoteConfig() ? " + remoteUrl" : ""})`);

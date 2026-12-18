@@ -10,6 +10,7 @@ public sealed class TelemetryEvent
     [JsonPropertyName("jobId")] public string JobId { get; set; } = "";
     [JsonPropertyName("slot")] public int Slot { get; set; }
     [JsonPropertyName("sourceHost")] public string SourceHost { get; set; } = "";
+    [JsonPropertyName("caller")] public string Caller { get; set; } = "";
     [JsonPropertyName("targetHost")] public string TargetHost { get; set; } = "";
     [JsonPropertyName("model")] public string Model { get; set; } = "";
     [JsonPropertyName("mode")] public string Mode { get; set; } = "prompt";
@@ -27,6 +28,7 @@ public sealed class ActiveJob
     [JsonPropertyName("jobId")] public string JobId { get; set; } = "";
     [JsonPropertyName("slot")] public int Slot { get; set; }
     [JsonPropertyName("sourceHost")] public string SourceHost { get; set; } = "";
+    [JsonPropertyName("caller")] public string Caller { get; set; } = "";
     [JsonPropertyName("mode")] public string Mode { get; set; } = "";
     [JsonPropertyName("summary")] public string Summary { get; set; } = "";
     [JsonPropertyName("startedUtc")] public DateTime StartedUtc { get; set; }

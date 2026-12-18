@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $src = $PSScriptRoot
 $dst = $Destination
 
-New-Item -ItemType Directory -Path "$dst\scripts", "$dst\state\cache", "$dst\state\slots", "$dst\state\optout", "$dst\device-modes", "$dst\hooks", "$dst\rules", "$dst\agents", "$dst\skills\local-aide", "$dst\monitor" -Force | Out-Null
+New-Item -ItemType Directory -Path "$dst\engine", "$dst\scripts", "$dst\state\cache", "$dst\state\slots", "$dst\state\optout", "$dst\device-modes", "$dst\hooks", "$dst\rules", "$dst\agents", "$dst\skills\local-aide", "$dst\monitor" -Force | Out-Null
 
 $manifestPath = Join-Path $src 'mirror-manifest.json'
 if (Test-Path -LiteralPath $manifestPath) {

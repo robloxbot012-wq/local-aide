@@ -33,7 +33,20 @@ Exit codes: `0` = healthy, `1` = degraded/warnings (e.g. ServerPC asleep or quie
 
 - `local_analyze` *(strictly read-only)*: `prompt`, `files`, `read_smart`, `skeleton`, `repomap`, `search`, `diff`, `compact`, `investigate`, `code_review`.
 - `local_execute`: `run_triage`, `write_file`, `edit_file`, `apply_patch` (EOL-safe + syntax rollback), `test_fix_loop`, `git` (`status`, `commit`, `push`, `commit_and_push`).
-- `local_agent`: `start` (up to 4 parallel local `qwen4` workers), `status`, `wait`, `swarm`.
+- `local_agent`: `start` (up to 5 parallel local `qwen4` workers), `status`, `wait`, `swarm`.
+
+## Native C++ Inference Engine (`engine/`)
+
+ServerPC runs Ollama's bundled native Windows C++ CUDA `llama-server.exe` (`cuda_v13`, 5 parallel unified-KV slots) behind `engine/llama-router.mjs` on port `11434` (providing full Ollama `/api/*` + OpenAI `/v1/*` compatibility, Priority Lane 0 interactive routing, `X-Aide-Prefix-Hash` slot affinity, disconnect cancellation, and quiet-hours/LoRA training lockouts).
+
+```powershell
+# Switch ServerPC between native llama-server and legacy Ollama (1-command rollback)
+node engine/switch-engine.mjs --engine llama-server
+node engine/switch-engine.mjs --engine ollama
+
+# Reproducible throughput, VRAM, burst-stress, and 10-case coding parity benchmark
+node scripts/bench-engine.mjs --url http://192.168.137.1:11434
+```
 
 ## Endpoint Resolution Order
 

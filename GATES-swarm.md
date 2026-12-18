@@ -24,4 +24,4 @@ Scope: Implement 3 real tool-calling local qwen4 agents (local_agent_start/statu
   EXPECT: Build succeeded.
   EVIDENCE: automatic-evidence=v1; definition-sha256=ed339d18d5f5e4206ce3b1eafba5dd6469c3ef55939a0540bdcf7b2129df4409; exit=0; EXPECT=matched; output-sha256=806193a13f041c1826c0f0bcfffce16cfcc36a465e2f98fcdecb1748075efa32; output-bytes=270; shell=C:\WINDOWS\system32\cmd.exe; cwd=C:\Users\Jaydon\local-aide; path=22017c814bc7/29 entries
 
-> Note (v4 consolidation): Legacy 11-tool MCP names remain supported for backward-compatible dispatch; `tools/list` now exposes the 3 consolidated meta-tools (`local_analyze`, `local_execute`, `local_agent`) with 4 parallel Stage 1 local workers.
+> Note (v4 consolidation): Legacy 11-tool MCP names remain supported for backward-compatible dispatch; `tools/list` now exposes the 3 consolidated meta-tools (`local_analyze`, `local_execute`, `local_agent`) with 5 parallel Stage 1 local workers (backed by native C++ `llama-server.exe` + `llama-router.mjs`).

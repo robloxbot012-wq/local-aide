@@ -16,7 +16,7 @@ function loadConfig() {
     if (existsSync(CONFIG_PATH)) return JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
   } catch {}
   return {
-    localAgentsFirst: 4,
+    localAgentsFirst: 5,
     modelLadder: [
       "Claude Opus 5.5 (High)",
       "Gemini 4 Carbon (High)",
@@ -144,7 +144,7 @@ runHookMain(
       const toolLabel = platform === "cursor" ? "Task" : "swarm";
       if (!hasLocalAgents) {
         if (await isOllamaReachable()) {
-          const firstCount = Math.max(1, Number(cfg.localAgentsFirst || 4));
+          const firstCount = Math.max(1, Number(cfg.localAgentsFirst || 5));
           return emitDeny(
             `Blocked cloud swarm worker: Stage 1 requires spawning the first ${firstCount} sub-agents as real local qwen4 agents via local_agent(action="start", tasks=[...]) (or local_agent_start) FIRST. Assign them the LONG, TEDIOUS, EASY, token-heavy tasks (boilerplate, docs, tests, repetitive multi-file edits—never 5-second throwaway chores), then use Stage 2 dynamic routing (local qwen4 for tedious work + cloud workers floored at ${cfg.cloudModelFloor || "Gemini 4 Hydrogen (Medium)"} for complex work).`,
             toolLabel,

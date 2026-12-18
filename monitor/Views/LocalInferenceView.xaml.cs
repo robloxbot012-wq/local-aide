@@ -218,7 +218,7 @@ public partial class LocalInferenceView : UserControl
         var top25 = jobs.Take(25).ToList();
         var nowUtc = DateTimeOffset.UtcNow;
         var ages = top25.Select(ev => Formatters.FormatTimeAgo(ev.Ts, nowUtc)).ToList();
-        string fp = string.Join(";", top25.Select((ev, i) => $"{ev.JobId}:{ev.Ts}:{ev.Status}:{ev.Summary}:{ev.TokensPerSec:0.0}:{ages[i]}"));
+        string fp = string.Join(";", top25.Select((ev, i) => $"{ev.JobId}:{ev.Ts}:{ev.Status}:{ev.Caller}:{ev.Summary}:{ev.TokensPerSec:0.0}:{ages[i]}"));
         if (fp == _lastRecentJobsFingerprint && RecentJobsPanel.Children.Count > 0) return;
         _lastRecentJobsFingerprint = fp;
 
@@ -236,7 +236,11 @@ public partial class LocalInferenceView : UserControl
         var redBrush = (Brush)FindResource("SignalDanger");
         var redBadgeBg = (Brush)FindResource("TintDangerBg");
         var warnBg = (Brush)FindResource("TintWarningBg");
+        var blueBg = (Brush)FindResource("TintBlueBg");
         var cardAlt = (Brush)FindResource("SurfaceControl");
+        var accentBrush = (Brush)FindResource("AccentPrimary");
+        var cursorBrush = (Brush)FindResource("SignalCursor");
+        var warnBrush = (Brush)FindResource("SignalWarning");
 
         for (int i = 0; i < top25.Count; i++)
         {
@@ -247,8 +251,11 @@ public partial class LocalInferenceView : UserControl
                 ? dto.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
                 : ev.Ts;
 
+            var (callerLabel, callerBg, callerFg) = ResolveCallerBadge(ev.Caller, blueBg, accentBrush, warnBg, warnBrush, cardAlt, cursorBrush, textSecondary);
+
             var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
@@ -266,33 +273,77 @@ public partial class LocalInferenceView : UserControl
                 Text = failed ? "failed" : (ev.CacheHit ? "cache" : ev.Mode),
                 FontFamily = mono,
                 FontSize = 10.5,
-                Foreground = failed ? redBrush : (ev.CacheHit ? (Brush)FindResource("SignalWarning") : (Brush)FindResource("AccentPrimary"))
+                Foreground = failed ? redBrush : (ev.CacheHit ? warnBrush : accentBrush)
             };
             Grid.SetColumn(badge, 0);
 
+            var callerBadge = new Border
+            {
+                Background = callerBg,
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 2, 6, 2),
+                Margin = new Thickness(4, 0, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                ToolTip = $"Requested by: {callerLabel}"
+            };
+            callerBadge.Child = new TextBlock
+            {
+                Text = callerLabel,
+                FontFamily = mono,
+                FontSize = 10.0,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = callerFg
+            };
+            Grid.SetColumn(callerBadge, 1);
+
             string rawSum = string.IsNullOrWhiteSpace(ev.Summary) ? $"{ev.Mode} ({ev.SourceHost})" : ev.Summary;
             string sumText = failed && !rawSum.StartsWith("[FAILED]", StringComparison.OrdinalIgnoreCase) ? $"[FAILED] {rawSum}" : rawSum;
-            var sum = LocalChartRenderer.CreateSelectableBox(this, sumText, failed ? redBrush : textPrimary, 12, margin: new Thickness(6, 0, 8, 0), tooltip: failed ? $"Status: {ev.Status}\n{sumText}" : sumText);
-            Grid.SetColumn(sum, 1);
+            string tipText = failed
+                ? $"Caller: {callerLabel}\nStatus: {ev.Status}\n{sumText}"
+                : $"Caller: {callerLabel}\n{sumText}";
+            var sum = LocalChartRenderer.CreateSelectableBox(this, sumText, failed ? redBrush : textPrimary, 12, margin: new Thickness(6, 0, 8, 0), tooltip: tipText);
+            Grid.SetColumn(sum, 2);
 
             long savedTok = Math.Max(0, ev.PromptTokens + ev.CompletionTokens);
             string savedText = savedTok > 0 ? $"+{Formatters.FormatCount(savedTok)} saved" : "0 saved";
             var toks = LocalChartRenderer.CreateSelectableBox(this, savedText, failed ? redBrush : (savedTok > 0 ? (Brush)FindResource("SignalGitHub") : textSecondary), 11, fontFamily: mono, hAlign: HorizontalAlignment.Right);
-            Grid.SetColumn(toks, 2);
+            Grid.SetColumn(toks, 3);
 
             var spd = LocalChartRenderer.CreateSelectableBox(this, ev.TokensPerSec > 0.1 ? $"{ev.TokensPerSec:0.0} t/s" : $"{ev.DurationMs}ms", failed ? redBrush : (ev.TokensPerSec > 0.1 ? (Brush)FindResource("SignalLocal") : textSecondary), 11, fontFamily: mono, hAlign: HorizontalAlignment.Right);
-            Grid.SetColumn(spd, 3);
+            Grid.SetColumn(spd, 4);
 
             var ago = LocalChartRenderer.CreateSelectableBox(this, ageText, failed ? redBrush : textSecondary, 11, fontFamily: mono, hAlign: HorizontalAlignment.Right, tooltip: exactLocal);
-            Grid.SetColumn(ago, 4);
+            Grid.SetColumn(ago, 5);
 
             row.Children.Add(badge);
+            row.Children.Add(callerBadge);
             row.Children.Add(sum);
             row.Children.Add(toks);
             row.Children.Add(spd);
             row.Children.Add(ago);
             RecentJobsPanel.Children.Add(row);
         }
+    }
+
+    private static (string Label, Brush Bg, Brush Fg) ResolveCallerBadge(
+        string? caller,
+        Brush blueBg, Brush accentBrush,
+        Brush warnBg, Brush warnBrush,
+        Brush cardAlt, Brush cursorBrush, Brush textSecondary)
+    {
+        var c = (caller ?? "").Trim().ToLowerInvariant();
+        if (c == "gemini" || c == "antigravity" || c == "agy" || c.Contains("gemini") || c.Contains("antigravity"))
+            return ("Gemini", blueBg, accentBrush);
+        if (c == "grok" || c == "grok-build" || c == "grok_build" || c.Contains("grok") || c.Contains("xai"))
+            return ("Grok", warnBg, warnBrush);
+        if (c == "cursor" || c.Contains("cursor"))
+        {
+            Brush cyanBg = cursorBrush is SolidColorBrush scb
+                ? new SolidColorBrush(Color.FromArgb(38, scb.Color.R, scb.Color.G, scb.Color.B))
+                : cardAlt;
+            return ("Cursor", cyanBg, cursorBrush);
+        }
+        return ("CLI", cardAlt, textSecondary);
     }
 
     private static bool IsFailedJobStatus(string? status)
