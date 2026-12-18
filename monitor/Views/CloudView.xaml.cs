@@ -13,7 +13,9 @@ namespace LocalAideMonitor.Views;
 
 public partial class CloudView : UserControl
 {
-    private enum CloudFilter { All, Antigravity, Gemini, Grok, Cursor }
+    public static readonly string[] ProviderFilterLabels = { "All Cloud", "Antigravity", "Gemini Family", "Cursor" };
+
+    private enum CloudFilter { All, Antigravity, Gemini, Cursor }
 
     private readonly ProvenanceBadge _overallBadge = new();
     private CloudDashboardSnapshot _lastSnap = CloudDashboardSnapshot.Empty;
@@ -28,7 +30,7 @@ public partial class CloudView : UserControl
         InitializeComponent();
         OverallProvenanceSlot.Content = _overallBadge;
 
-        ProviderFilterSegmented.SetItems("All Cloud", "Antigravity", "Gemini Family", "Grok", "Cursor");
+        ProviderFilterSegmented.SetItems(ProviderFilterLabels);
         ProviderFilterSegmented.SelectionChanged += idx =>
         {
             _filter = (CloudFilter)idx;
@@ -79,10 +81,9 @@ public partial class CloudView : UserControl
         FilterCaptionText.Text = _filter switch
         {
             CloudFilter.Gemini => "Showing all Gemini-family models (primarily run inside Antigravity) — totals never double-counted.",
-            CloudFilter.Grok => "Showing all Grok models from exact Grok CLI usage.json logs.",
-            CloudFilter.Cursor => "Showing real Cursor composer ops (import a Cursor Usage CSV in Settings for exact token counts).",
+            CloudFilter.Cursor => "Showing Cursor account usage. CSV import fills dates the account pull does not cover.",
             CloudFilter.Antigravity => "Showing exact token counts streamed from Antigravity transcript logs.",
-            _ => "Combining Antigravity, Gemini, Grok CLI, and Cursor — 100% real measured data."
+            _ => "Combining Antigravity, Gemini, and Cursor."
         };
 
         KpiCloudTotal.Text = Formatters.FormatCount(mainTok);
@@ -134,7 +135,6 @@ public partial class CloudView : UserControl
         {
             CloudFilter.Antigravity => cloudOnly.Where(m => m.PrimaryTool == AiTool.Antigravity),
             CloudFilter.Gemini => cloudOnly.Where(m => m.Family == ModelFamily.Gemini),
-            CloudFilter.Grok => cloudOnly.Where(m => m.Family == ModelFamily.Grok || m.PrimaryTool == AiTool.GrokCli),
             CloudFilter.Cursor => cloudOnly.Where(m => m.PrimaryTool == AiTool.Cursor),
             _ => cloudOnly
         };
@@ -143,7 +143,7 @@ public partial class CloudView : UserControl
     private void RenderProviderCards(List<ProviderSummary> cloudTools)
     {
         ProviderCardsGrid.Children.Clear();
-        var targets = new[] { AiTool.Antigravity, AiTool.GrokCli, AiTool.Cursor };
+        var targets = new[] { AiTool.Antigravity, AiTool.Cursor };
         for (int i = 0; i < targets.Length; i++)
         {
             var tool = targets[i];
@@ -152,7 +152,7 @@ public partial class CloudView : UserControl
             {
                 Style = (Style)FindResource("AppleCardStyle"),
                 Padding = new Thickness(14, 12, 14, 12),
-                Margin = i == 0 ? new Thickness(0, 0, 6, 0) : (i == 1 ? new Thickness(6, 0, 6, 0) : new Thickness(6, 0, 0, 0))
+                Margin = i == 0 ? new Thickness(0, 0, 6, 0) : new Thickness(6, 0, 0, 0)
             };
             var sp = new StackPanel();
             var top = new DockPanel();

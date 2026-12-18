@@ -74,6 +74,47 @@ public sealed class UsageAggregatorTests
     }
 
     [Fact]
+    public void ApiTokenSpan_DropsLocalRowsInsideSpan_AndKeepsRowsOutsideIt()
+    {
+        var day0 = new DateTimeOffset(2026, 12, 13, 10, 0, 0, TimeSpan.Zero);
+        var day1 = new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.Zero);
+        var day3 = new DateTimeOffset(2026, 12, 16, 10, 0, 0, TimeSpan.Zero);
+        var day4 = new DateTimeOffset(2026, 12, 17, 10, 0, 0, TimeSpan.Zero);
+        var records = new[]
+        {
+            new UsageRecord(day1, AiTool.Cursor, ModelFamily.Grok, "grok-4.7", "Grok 4.7", "Cursor IDE", 100, 0, 50, 1, null, 0.01m, DataProvenance.Hybrid, "cursor-api:1"),
+            new UsageRecord(day1, AiTool.Cursor, ModelFamily.Grok, "grok-4.7", "Grok 4.7", "proj", 0, 0, 0, 1, null, 0m, DataProvenance.Exact, "cur:local-inside"),
+            new UsageRecord(day0, AiTool.Cursor, ModelFamily.Grok, "grok-4.7", "Grok 4.7", "proj", 0, 0, 0, 1, null, 0m, DataProvenance.Exact, "cur:local-before"),
+            new UsageRecord(day4, AiTool.Cursor, ModelFamily.Grok, "grok-4.7", "Grok 4.7", "proj", 0, 0, 0, 1, null, 0m, DataProvenance.Exact, "cur:local-after"),
+            new UsageRecord(day1.AddHours(1), AiTool.Cursor, ModelFamily.Claude, "claude", "Claude", "Cursor IDE", 10, 0, 10, 1, 0.02m, 0.02m, DataProvenance.Exact, "cursor-csv:covered"),
+            new UsageRecord(day3, AiTool.Cursor, ModelFamily.Claude, "claude", "Claude", "Cursor IDE", 10, 0, 10, 1, 0.02m, 0.02m, DataProvenance.Exact, "cursor-csv:gap")
+        };
+
+        var deduped = UsageAggregator.DeduplicateAndSuppressCursorOverrides(records);
+        Assert.Contains(deduped, r => r.SourceId == "cursor-api:1");
+        Assert.DoesNotContain(deduped, r => r.SourceId == "cur:local-inside");
+        Assert.Contains(deduped, r => r.SourceId == "cur:local-before");
+        Assert.Contains(deduped, r => r.SourceId == "cur:local-after");
+        Assert.DoesNotContain(deduped, r => r.SourceId == "cursor-csv:covered");
+        Assert.Contains(deduped, r => r.SourceId == "cursor-csv:gap");
+    }
+
+    [Fact]
+    public void HybridCursorRows_MarkDollarsEstimated()
+    {
+        var now = new DateTimeOffset(2026, 12, 16, 12, 0, 0, TimeSpan.Zero);
+        var records = new[]
+        {
+            new UsageRecord(now, AiTool.Cursor, ModelFamily.Grok, "grok-4.7", "Grok 4.7", "Cursor IDE", 1000, 0, 100, 1, null, 0.02m, DataProvenance.Hybrid, "cursor-api:est")
+        };
+        var snap = UsageAggregator.Aggregate(records, AppSettings.Default, now);
+        var cursor = snap.ByWindow[TimeWindow.AllTime].ToolSummaries.First(t => t.Tool == AiTool.Cursor);
+        Assert.Equal(DataProvenance.Hybrid, cursor.Provenance);
+        Assert.Contains("estimated", cursor.ProvenanceNote, StringComparison.OrdinalIgnoreCase);
+        Assert.True(cursor.Totals.HasEstimatedCost);
+    }
+
+    [Fact]
     public void StreaksAndPeakHours_ComputeCorrectly()
     {
         var today = new DateOnly(2026, 12, 16);

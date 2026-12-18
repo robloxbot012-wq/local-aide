@@ -14,12 +14,10 @@ public partial class EnergyBalanceBar : UserControl
     private readonly ProvenanceBadge _badge = new();
     private readonly SpringChannel _localFracSpring;
     private readonly SpringChannel _gemFracSpring;
-    private readonly SpringChannel _grokFracSpring;
     private readonly SpringChannel _curFracSpring;
 
     private double _targetLocal;
     private double _targetGem;
-    private double _targetGrok;
     private double _targetCur;
     private double _targetOther;
     private bool _hasAnimatedOnce;
@@ -31,7 +29,6 @@ public partial class EnergyBalanceBar : UserControl
 
         _localFracSpring = new SpringChannel(0.0, _ => ApplySegmentWidths(), SpringSpec.UiDefault, 0.0005, 0.005);
         _gemFracSpring = new SpringChannel(0.0, _ => ApplySegmentWidths(), SpringSpec.UiDefault, 0.0005, 0.005);
-        _grokFracSpring = new SpringChannel(0.0, _ => ApplySegmentWidths(), SpringSpec.UiDefault, 0.0005, 0.005);
         _curFracSpring = new SpringChannel(0.0, _ => ApplySegmentWidths(), SpringSpec.UiDefault, 0.0005, 0.005);
     }
 
@@ -57,33 +54,29 @@ public partial class EnergyBalanceBar : UserControl
 
         var agSum = agg.ToolSummaries.FirstOrDefault(t => t.Tool == AiTool.Antigravity);
         var gemSum = agg.ToolSummaries.FirstOrDefault(t => t.Tool == AiTool.GeminiCli);
-        var grokSum = agg.ToolSummaries.FirstOrDefault(t => t.Tool == AiTool.GrokCli);
         var curSum = agg.ToolSummaries.FirstOrDefault(t => t.Tool == AiTool.Cursor);
 
         long agTok = agSum?.Totals.MainTokens ?? 0;
         long gemCliTok = gemSum?.Totals.MainTokens ?? 0;
         long geminiTotal = agTok + gemCliTok;
-        long grokTok = grokSum?.Totals.MainTokens ?? 0;
         long cursorTok = curSum?.Totals.MainTokens ?? 0;
         int cursorReqs = curSum?.Totals.RequestCount ?? 0;
-        long otherTok = Math.Max(0, cld - (geminiTotal + grokTok + cursorTok));
+        long otherTok = Math.Max(0, cld - (geminiTotal + cursorTok));
 
         LegendLocal.Text = $"Local-Aide {Formatters.FormatCount(loc)} ($0)";
         LegendGemini.Text = $"Antigravity / Gemini {Formatters.FormatCount(geminiTotal)}";
-        LegendGrok.Text = $"Grok CLI {Formatters.FormatCount(grokTok)}";
         LegendCursor.Text = cursorTok > 0
             ? $"Cursor {Formatters.FormatCount(cursorTok)}"
             : (cursorReqs > 0 ? $"Cursor {cursorReqs:N0} ops (CSV for tok)" : "Cursor 0");
 
         if (grand <= 0)
         {
-            _targetLocal = _targetGem = _targetGrok = _targetCur = _targetOther = 0.0;
+            _targetLocal = _targetGem = _targetCur = _targetOther = 0.0;
         }
         else
         {
             _targetLocal = loc / (double)grand;
             _targetGem = geminiTotal / (double)grand;
-            _targetGrok = grokTok / (double)grand;
             _targetCur = cursorTok / (double)grand;
             _targetOther = otherTok / (double)grand;
         }
@@ -92,7 +85,6 @@ public partial class EnergyBalanceBar : UserControl
         {
             _localFracSpring.SetImmediate(_targetLocal);
             _gemFracSpring.SetImmediate(_targetGem);
-            _grokFracSpring.SetImmediate(_targetGrok);
             _curFracSpring.SetImmediate(_targetCur);
             _hasAnimatedOnce = true;
             ApplySegmentWidths();
@@ -101,7 +93,6 @@ public partial class EnergyBalanceBar : UserControl
         {
             _localFracSpring.SetTarget(_targetLocal);
             _gemFracSpring.SetTarget(_targetGem);
-            _grokFracSpring.SetTarget(_targetGrok);
             _curFracSpring.SetTarget(_targetCur);
         }
     }
@@ -125,13 +116,11 @@ public partial class EnergyBalanceBar : UserControl
 
         double lW = Math.Clamp(_localFracSpring.Value, 0, 1) * w;
         double gW = Math.Clamp(_gemFracSpring.Value, 0, 1) * w;
-        double kW = Math.Clamp(_grokFracSpring.Value, 0, 1) * w;
         double cW = Math.Clamp(_curFracSpring.Value, 0, 1) * w;
-        double oW = Math.Max(0.0, w - (lW + gW + kW + cW)) * (_targetOther > 0.001 ? 1.0 : 0.0);
+        double oW = Math.Max(0.0, w - (lW + gW + cW)) * (_targetOther > 0.001 ? 1.0 : 0.0);
 
         LocalSegment.Width = lW;
         GeminiSegment.Width = gW;
-        GrokSegment.Width = kW;
         CursorSegment.Width = cW;
         OtherCloudSegment.Width = oW;
     }

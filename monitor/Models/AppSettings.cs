@@ -7,8 +7,6 @@ public sealed record AppSettings
     public string AntigravityBrainPath { get; init; } = "";
     public string AntigravitySummariesDbPath { get; init; } = "";
     public string CursorTrackingDbPath { get; init; } = "";
-    public string GrokSessionsPath { get; init; } = "";
-    public string GrokTrackingDbPath { get; init; } = "";
     public string GeminiCliPath { get; init; } = "";
 
     public int CloudRefreshIntervalSeconds { get; init; } = 60;

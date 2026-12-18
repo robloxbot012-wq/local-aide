@@ -41,42 +41,6 @@ public sealed class CollectorAndParserTests
     }
 
     [Fact]
-    public void GrokUsageParser_SubtractsCachedReadFromInput_AndConvertsCostTicks()
-    {
-        string tmp = Path.Combine(Path.GetTempPath(), $"grok-usage-{Guid.NewGuid():N}.json");
-        try
-        {
-            const string json =
-                "{\"sessionId\":\"s1\",\"updatedAt\":\"2026-12-16T10:30:00Z\",\"turns\":[{" +
-                "\"turnNumber\":1,\"endedAt\":\"2026-12-16T10:30:00Z\"," +
-                "\"modelUsage\":{" +
-                "\"grok-4.7-build\":{\"inputTokens\":390511,\"outputTokens\":16843,\"cachedReadTokens\":341248,\"reasoningTokens\":10475,\"totalTokens\":407354,\"modelCalls\":10,\"costUsdTicks\":1258707200}," +
-                "\"qwen3:8b\":{\"inputTokens\":5000,\"outputTokens\":400,\"cachedReadTokens\":1000,\"totalTokens\":5400,\"modelCalls\":2,\"costUsdTicks\":0}" +
-                "}}]}";
-            File.WriteAllText(tmp, json);
-
-            var buckets = GrokCollector.ParseUsageFile(tmp, "Token monitor");
-            Assert.Equal(2, buckets.Count);
-
-            var grok = buckets.Single(x => x.RawModelId == "grok-4.7-build");
-            Assert.Equal(390511L - 341248L, grok.UncachedInputTokens);
-            Assert.Equal(341248L, grok.CacheReadTokens);
-            Assert.Equal(16843L, grok.OutputTokens);
-            Assert.Equal(10, grok.RequestCount);
-            Assert.Equal(0.12587072m, grok.ExactCostUsd);
-            Assert.Equal(DataProvenance.Exact, grok.Provenance);
-
-            var qwen = buckets.Single(x => x.RawModelId == "qwen3:8b");
-            Assert.Equal(ModelFamily.QwenLocal, qwen.Family);
-            Assert.Equal(0m, qwen.ExactCostUsd);
-        }
-        finally
-        {
-            if (File.Exists(tmp)) File.Delete(tmp);
-        }
-    }
-
-    [Fact]
     public async Task LocalAideAdapter_NeverDoubleCountsCacheHits()
     {
         string dir = Path.Combine(Path.GetTempPath(), $"la-test-{Guid.NewGuid():N}");

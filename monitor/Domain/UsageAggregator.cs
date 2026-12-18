@@ -36,8 +36,9 @@ public static class UsageAggregator
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var list = new List<UsageRecord>();
-        DateTimeOffset? csvMin = null;
-        DateTimeOffset? csvMax = null;
+        DateTimeOffset? tokenMin = null;
+        DateTimeOffset? tokenMax = null;
+        var apiDates = new HashSet<DateTime>();
 
         foreach (var r in rawRecords)
         {
@@ -45,25 +46,30 @@ public static class UsageAggregator
                 continue;
             list.Add(r);
 
-            if (r.Tool == AiTool.Cursor && r.Provenance == DataProvenance.Exact && r.TotalTokens > 0)
+            if (r.Tool == AiTool.Cursor
+                && r.TotalTokens > 0
+                && (r.Provenance == DataProvenance.Exact || r.Provenance == DataProvenance.Hybrid))
             {
-                if (csvMin == null || r.TimestampUtc < csvMin) csvMin = r.TimestampUtc;
-                if (csvMax == null || r.TimestampUtc > csvMax) csvMax = r.TimestampUtc;
+                if (tokenMin == null || r.TimestampUtc < tokenMin) tokenMin = r.TimestampUtc;
+                if (tokenMax == null || r.TimestampUtc > tokenMax) tokenMax = r.TimestampUtc;
+                if (r.SourceId.StartsWith(CursorUsageEventParser.SourcePrefix, StringComparison.Ordinal))
+                    apiDates.Add(r.TimestampUtc.UtcDateTime.Date);
             }
         }
 
-        if (csvMin == null || csvMax == null) return list;
+        if (tokenMin == null || tokenMax == null) return list;
 
-        var minDate = csvMin.Value.UtcDateTime.Date;
-        var maxDate = csvMax.Value.UtcDateTime.Date;
+        var minDate = tokenMin.Value.UtcDateTime.Date;
+        var maxDate = tokenMax.Value.UtcDateTime.Date;
 
         return list.Where(r =>
         {
-            if (r.Tool == AiTool.Cursor && (r.Provenance == DataProvenance.Estimated || r.TotalTokens == 0))
-            {
-                var d = r.TimestampUtc.UtcDateTime.Date;
-                return d < minDate || d > maxDate;
-            }
+            if (r.Tool != AiTool.Cursor) return true;
+            var day = r.TimestampUtc.UtcDateTime.Date;
+            if (r.Provenance == DataProvenance.Estimated || r.TotalTokens == 0)
+                return day < minDate || day > maxDate;
+            if (apiDates.Contains(day) && !r.SourceId.StartsWith(CursorUsageEventParser.SourcePrefix, StringComparison.Ordinal))
+                return false;
             return true;
         }).ToList();
     }
@@ -524,8 +530,8 @@ public static class UsageAggregator
             (AiTool.Antigravity, _) => $"Exact from {reqs:N0} Gemini/AG turns",
             (AiTool.GrokCli, _) => $"Exact from {reqs:N0} Grok usage turns",
             (AiTool.Cursor, DataProvenance.Exact) when toks == 0 => $"{reqs:N0} real ops · import CSV for tokens",
-            (AiTool.Cursor, DataProvenance.Exact) => $"Exact from {reqs:N0} imported CSV rows",
-            (AiTool.Cursor, DataProvenance.Hybrid) => $"CSV exact + local DB ops ({reqs:N0})",
+            (AiTool.Cursor, DataProvenance.Exact) => $"Exact from {reqs:N0} Cursor rows",
+            (AiTool.Cursor, DataProvenance.Hybrid) => $"Cursor account tokens, dollars estimated ({reqs:N0} requests)",
             (AiTool.Cursor, DataProvenance.Estimated) => $"{reqs:N0} Cursor composer ops",
             _ => $"{reqs:N0} requests"
         };

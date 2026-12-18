@@ -19,7 +19,10 @@ public sealed record CachedFileBucket(
     int RequestCount,
     decimal? ExactCostUsd,
     decimal EstimatedCostUsd,
-    DataProvenance Provenance);
+    DataProvenance Provenance)
+{
+    public string? SourceId { get; init; }
+};
 
 public sealed record CachedFileEntry(
     string Path,
@@ -30,7 +33,7 @@ public sealed record CachedFileEntry(
 
 public sealed class IncrementalCacheStore
 {
-    public const int CurrentParserVersion = 2;
+    public const int CurrentParserVersion = 3;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -59,6 +62,44 @@ public sealed class IncrementalCacheStore
         }
         buckets = Array.Empty<CachedFileBucket>();
         return false;
+    }
+
+    public bool TryGetWithin(string path, TimeSpan maxAge, DateTimeOffset nowUtc, out IReadOnlyList<CachedFileBucket> buckets)
+    {
+        if (_entries.TryGetValue(path, out var entry)
+            && entry.ParserVersion == CurrentParserVersion
+            && nowUtc.UtcTicks - entry.LastWriteTicksUtc < maxAge.Ticks
+            && nowUtc.UtcTicks >= entry.LastWriteTicksUtc)
+        {
+            buckets = entry.Buckets;
+            return true;
+        }
+        buckets = Array.Empty<CachedFileBucket>();
+        return false;
+    }
+
+    public bool TryGetAny(string path, out IReadOnlyList<CachedFileBucket> buckets)
+    {
+        if (_entries.TryGetValue(path, out var entry) && entry.ParserVersion == CurrentParserVersion)
+        {
+            buckets = entry.Buckets;
+            return true;
+        }
+        buckets = Array.Empty<CachedFileBucket>();
+        return false;
+    }
+
+    public void MarkAttempt(string path, DateTimeOffset nowUtc)
+    {
+        IReadOnlyList<CachedFileBucket> buckets = Array.Empty<CachedFileBucket>();
+        long length = 0;
+        if (_entries.TryGetValue(path, out var entry) && entry.ParserVersion == CurrentParserVersion)
+        {
+            buckets = entry.Buckets;
+            length = entry.LengthBytes;
+        }
+        _entries[path] = new CachedFileEntry(path, nowUtc.UtcTicks, length, CurrentParserVersion, buckets);
+        _dirty = true;
     }
 
     public void Put(string path, long lastWriteTicksUtc, long lengthBytes, IReadOnlyList<CachedFileBucket> buckets)
@@ -115,8 +156,25 @@ public sealed class IncrementalCacheStore
             if (payload == null || payload.Version != CurrentParserVersion || payload.Entries == null) return;
             foreach (var e in payload.Entries)
             {
-                if (!string.IsNullOrEmpty(e.Path))
-                    _entries[e.Path] = e;
+                if (string.IsNullOrEmpty(e.Path) || e.Buckets == null) continue;
+                var kept = new List<CachedFileBucket>(e.Buckets.Count);
+                bool droppedGrok = false;
+                foreach (var bucket in e.Buckets)
+                {
+                    if (bucket.Tool == AiTool.GrokCli)
+                    {
+                        droppedGrok = true;
+                        continue;
+                    }
+                    kept.Add(bucket);
+                }
+                if (kept.Count == 0)
+                {
+                    if (droppedGrok) _dirty = true;
+                    continue;
+                }
+                _entries[e.Path] = droppedGrok ? e with { Buckets = kept } : e;
+                if (droppedGrok) _dirty = true;
             }
         }
         catch
@@ -146,7 +204,9 @@ public sealed class IncrementalCacheStore
                 ExactCostUsd: b.ExactCostUsd,
                 EstimatedCostUsd: b.EstimatedCostUsd,
                 Provenance: b.Provenance,
-                SourceId: $"{sourcePrefix}:{b.HourBucketUnixSec}:{b.RawModelId}:{b.ProjectName}:{idx}"));
+                SourceId: string.IsNullOrEmpty(b.SourceId)
+                    ? $"{sourcePrefix}:{b.HourBucketUnixSec}:{b.RawModelId}:{b.ProjectName}:{idx}"
+                    : b.SourceId));
         }
         return list;
     }

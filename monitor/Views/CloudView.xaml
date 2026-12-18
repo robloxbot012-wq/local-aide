@@ -29,7 +29,7 @@
 
             <!-- Attribution Honesty Caption -->
             <TextBlock x:Name="FilterCaptionText"
-                       Text="Combining Antigravity, Gemini, Grok CLI, and Cursor — zero double-counting."
+                       Text="Combining Antigravity, Gemini, and Cursor — zero double-counting."
                        Style="{DynamicResource TypeCallout}"
                        Margin="0,0,0,12"/>
 
@@ -69,7 +69,7 @@
             </UniformGrid>
 
             <!-- Provider Provenance Cards -->
-            <UniformGrid x:Name="ProviderCardsGrid" Columns="3" Margin="0,0,0,12"/>
+            <UniformGrid x:Name="ProviderCardsGrid" Columns="2" Margin="0,0,0,12"/>
 
             <!-- Daily Token Breakdown Chart -->
             <Border Style="{DynamicResource AppleCardStyle}" Height="195" Margin="0,0,0,12">

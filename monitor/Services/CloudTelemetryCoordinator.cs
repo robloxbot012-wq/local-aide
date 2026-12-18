@@ -27,12 +27,16 @@ public sealed class CloudTelemetryCoordinator : IDisposable
     {
         _settingsStore = settingsStore;
         _cache = cache ?? new IncrementalCacheStore(settingsStore.StateDir);
-        _collectors = collectors ?? new IUsageCollector[]
+        _collectors = collectors ?? CreateDefaultCollectors(_settingsStore);
+    }
+
+    public static IReadOnlyList<IUsageCollector> CreateDefaultCollectors(SettingsStore settingsStore)
+    {
+        return new IUsageCollector[]
         {
             new LocalAideUsageAdapter(),
             new AntigravityCollector(),
-            new GrokCollector(),
-            new CursorCollector(_settingsStore),
+            new CursorCollector(settingsStore),
             new GeminiCliCollector()
         };
     }

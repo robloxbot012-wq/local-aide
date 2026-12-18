@@ -211,7 +211,7 @@ public partial class MainWindow : Window
         (PageTitleText.Text, PageSubtitleText.Text) = _activeSection switch
         {
             NavSection.Local => ("Local LLMs & Training", "Live ServerPC inference slots, LoRA training & saved loss history"),
-            NavSection.Cloud => ("Cloud AI Usage", "Cursor, Antigravity, Gemini & Grok token breakdown"),
+            NavSection.Cloud => ("Cloud AI Usage", "Cursor, Antigravity, and Gemini token breakdown"),
             NavSection.GitHub => ("GitHub Activity", "Pushes, commits & pull requests across repositories"),
             _ => ("Overview", "Unified Local vs. Cloud token share, streaks & GitHub pulse")
         };

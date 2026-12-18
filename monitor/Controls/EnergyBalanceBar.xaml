@@ -48,7 +48,6 @@
                         <Border x:Name="LocalSegment" HorizontalAlignment="Left" Width="0" Background="{DynamicResource SignalLocal}" CornerRadius="8,0,0,8"/>
                         <StackPanel x:Name="CloudSegmentsPanel" Orientation="Horizontal" HorizontalAlignment="Right">
                             <Border x:Name="GeminiSegment" Width="0" Background="{DynamicResource SignalGemini}"/>
-                            <Border x:Name="GrokSegment" Width="0" Background="{DynamicResource SignalGrok}"/>
                             <Border x:Name="CursorSegment" Width="0" Background="{DynamicResource SignalCursor}"/>
                             <Border x:Name="OtherCloudSegment" Width="0" Background="{DynamicResource SignalCloud}" CornerRadius="0,8,8,0"/>
                         </StackPanel>
@@ -71,10 +70,6 @@
                 <StackPanel Orientation="Horizontal" Margin="0,0,16,2">
                     <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{DynamicResource SignalGemini}" Margin="0,0,6,0" VerticalAlignment="Center"/>
                     <TextBlock x:Name="LegendGemini" Text="Gemini / AG 0" Style="{DynamicResource TypeCaption}"/>
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Margin="0,0,16,2">
-                    <Polygon Points="4,0 8,8 0,8" Fill="{DynamicResource SignalGrok}" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="LegendGrok" Text="Grok 0" Style="{DynamicResource TypeCaption}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" Margin="0,0,16,2">
                     <Polygon Points="4,0 8,4 4,8 0,4" Fill="{DynamicResource SignalCursor}" Margin="0,0,6,0" VerticalAlignment="Center"/>
