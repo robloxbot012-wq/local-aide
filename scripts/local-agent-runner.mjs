@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +46,9 @@ const OLLAMA_PORT = 11434;
 const TELEMETRY_PORT = 11435;
 const MODEL = getModelName();
 const MAX_SLOTS = 5;
+
+const KEEP_ALIVE_HTTP_AGENT = new http.Agent({ keepAlive: true, maxSockets: 16 });
+const KEEP_ALIVE_HTTPS_AGENT = new https.Agent({ keepAlive: true, maxSockets: 16 });
 const SKIP_DIRS = new Set(["node_modules", ".git", "bin", "obj", "dist", ".venv", "venv", "__pycache__"]);
 
 const FALLBACK_CONFIG_PATH = join(homedir(), "local-aide", "swarm-config.json");
@@ -585,7 +589,7 @@ function releaseSlot(slotPath) {
   try { unlinkSync(slotPath); } catch {}
 }
 
-function callOllamaChat(endpoint, messages, onTick) {
+function callOllamaChat(endpoint, messages, onTick, prefixHash = "") {
   return new Promise((resolvePromise, reject) => {
     const parsed = new URL(`${endpoint.ollamaBaseUrl}/api/chat`);
     const mod = parsed.protocol === "https:" ? https : http;
@@ -605,10 +609,13 @@ function callOllamaChat(endpoint, messages, onTick) {
         path: parsed.pathname + parsed.search,
         method: "POST",
         timeout: 300000,
+        agent: parsed.protocol === "https:" ? KEEP_ALIVE_HTTPS_AGENT : KEEP_ALIVE_HTTP_AGENT,
         headers: {
           ...(endpoint.headers || {}),
           "Content-Type": "application/json; charset=utf-8",
           "Content-Length": Buffer.byteLength(body, "utf8"),
+          "X-Aide-Priority": "swarm",
+          ...(prefixHash ? { "X-Aide-Prefix-Hash": prefixHash } : {}),
         },
       },
       (res) => {
@@ -832,6 +839,8 @@ export async function runAgentJob(jobFile) {
   const callSigLastFail = new Map();
   const ctx = { workspace: state.workspace, owns, allowList, filesChanged: state.filesChanged };
 
+  const jobPrefixHash = createHash("sha256").update(`agent:${state.jobId}`).digest("hex").slice(0, 16);
+
   try {
     for (let step = 1; step <= maxSteps; step++) {
       const midDisabled = await getLocalAiDisabledReason();
@@ -868,7 +877,7 @@ export async function runAgentJob(jobFile) {
           tokensPerSec: liveTps,
           summary: `${state.label}: ${state.lastAction}`,
         });
-      });
+      }, jobPrefixHash);
       const pTok = Number(resp.prompt_eval_count || 0);
       const cTok = Number(resp.eval_count || 0);
       totalPromptTok += pTok;

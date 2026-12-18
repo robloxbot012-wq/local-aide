@@ -22,6 +22,8 @@
   "flashAttn": true,
   "contBatching": true,
   "loadMode": "none",
+  "cacheRamMiB": 0,
+  "cacheIdleSlots": false,
   "batchSize": 512,
   "ubatchSize": 512,
   "slotPromptSimilarity": 0.5,

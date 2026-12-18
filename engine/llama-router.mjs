@@ -182,8 +182,16 @@ function computePrefixHash(req, messages) {
   if (typeof hdr === "string" && hdr.trim()) return hdr.trim().slice(0, 64);
   if (!Array.isArray(messages) || !messages.length) return null;
   const sys = messages.find((m) => m?.role === "system");
-  if (!sys || typeof sys.content !== "string" || sys.content.length < 128) return null;
-  return createHash("sha256").update(sys.content.slice(0, 8192)).digest("hex").slice(0, 16);
+  const usr = messages.find((m) => m?.role === "user");
+  let sysContent = "";
+  let usrContent = "";
+  if (sys && typeof sys.content === "string") sysContent = sys.content.slice(0, 4096);
+  if (usr && typeof usr.content === "string") usrContent = usr.content.slice(0, 4096);
+  const combined = sysContent + "\n---\n" + usrContent;
+  if (combined.length >= 64) {
+    return createHash("sha256").update(combined).digest("hex").slice(0, 16);
+  }
+  return null;
 }
 
 function resolveLane(req, maxTokens) {
@@ -753,6 +761,8 @@ const server = http.createServer(async (req, res) => {
       maxSlots: MAX_SLOTS,
       queueDepth: waitQueue.length,
       slots: slots.map((s) => ({ id: s.id, busy: s.busy, lane: s.lane, hasPrefix: Boolean(s.lastPrefixHash) })),
+      loadMode: CFG.loadMode || "mmap",
+      cacheRamMiB: Number.isFinite(Number(CFG.cacheRamMiB)) ? Number(CFG.cacheRamMiB) : 0,
     });
   }
 

@@ -191,6 +191,9 @@ function buildLlamaServerArgs(cfg, host, port) {
     if (cfg.kvUnifiedPerSlot) a.push("--kv-unified-per-slot", String(cfg.kvUnifiedPerSlot));
   }
   if (Number(cfg.cacheReuse || 0) > 0) a.push("--cache-reuse", String(cfg.cacheReuse));
+  const cacheRamMiB = Number.isFinite(Number(cfg.cacheRamMiB)) ? Number(cfg.cacheRamMiB) : 0;
+  a.push("-cram", String(Math.max(0, cacheRamMiB)));
+  if (cfg.cacheIdleSlots === false || cacheRamMiB === 0) a.push("--no-cache-idle-slots");
   if (cfg.loraPath && existsSync(cfg.loraPath)) {
     const scale = Number(cfg.loraScale ?? 1.0);
     a.push("--lora-scaled", `${cfg.loraPath}:${scale}`);
