@@ -1,6 +1,12 @@
 # local-aide
 
-Local-first AI assistant, MCP server (`scripts/local-aide-mcp.mjs`), IDE hooks, and WPF Monitor (`monitor/`) routing heavy code reading, search, git diffs, summaries, batched edits, and background subagent work to ServerPC's local `qwen4-35b-a3b:iq4xs` over direct gigabit LAN, an authenticated HTTPS Cloudflare tunnel, or offline zero-LLM AST/search tools.
+Local-first AI assistant, 5-slot native Windows C++ `llama-server` + `llama-router` inference stack, MCP server (`scripts/local-aide-mcp.mjs`), IDE token-saving hooks, 5-slot WPF Monitor (`monitor/`), and nightly LoRA trainer (`training-staging/`).
+
+> **Part of the 4-Repo AI Stack:**
+> 1. **[local-aide-server](https://github.com/robloxbot012-wq/local-aide-server)** — Windows Server PC optimization (RAM cleanup, zero-sleep/PCIe power tuning, LAN firewall, health diagnostics)
+> 2. **[local-aide](https://github.com/robloxbot012-wq/local-aide)** *(this repo)* — 5-slot native C++ `llama-server` engine, MCP server, token-saving hooks, 5-slot WPF Monitor & nightly LoRA trainer
+> 3. **[JStack-Skills](https://github.com/robloxbot012-wq/JStack-Skills)** — Unified skills, rules, agents, `/bro`, `/newproject`, `/grill-me` & Prompt Translator for Cursor & Antigravity
+> 4. **[graphify](https://github.com/robloxbot012-wq/graphify)** — Deterministic AST codebase knowledge graph
 
 ## Canonical Architecture & NAS Mirror
 
