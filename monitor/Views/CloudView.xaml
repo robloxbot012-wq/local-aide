@@ -5,31 +5,14 @@
              xmlns:motion="clr-namespace:LocalAideMonitor.Motion">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="0,0,4,4">
-            <!-- Filter Pills + CSV Import CTA -->
+            <!-- Filter Pills -->
             <Grid Margin="0,0,0,12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
                 <controls:SegmentedControl x:Name="ProviderFilterSegmented" HorizontalAlignment="Left"/>
-                <StackPanel Grid.Column="1" Orientation="Horizontal">
-                    <Button x:Name="OpenCursorUsageButton"
-                            Content="Get Cursor CSV ↗"
-                            Style="{DynamicResource AppleSecondaryButton}"
-                            Margin="0,0,8,0"
-                            motion:FluidBehaviors.PressScaleEnabled="True"
-                            Click="OpenCursorUsageButton_Click"/>
-                    <Button x:Name="ImportCsvButton"
-                            Content="Import Cursor CSV..."
-                            Style="{DynamicResource AppleSecondaryButton}"
-                            motion:FluidBehaviors.PressScaleEnabled="True"
-                            Click="ImportCsvButton_Click"/>
-                </StackPanel>
             </Grid>
 
             <!-- Attribution Honesty Caption -->
             <TextBlock x:Name="FilterCaptionText"
-                       Text="Combining Antigravity, Gemini, and Cursor — zero double-counting."
+                       Text="Combining Antigravity and Gemini — zero double-counting."
                        Style="{DynamicResource TypeCallout}"
                        Margin="0,0,0,12"/>
 
@@ -69,7 +52,7 @@
             </UniformGrid>
 
             <!-- Provider Provenance Cards -->
-            <UniformGrid x:Name="ProviderCardsGrid" Columns="2" Margin="0,0,0,12"/>
+            <UniformGrid x:Name="ProviderCardsGrid" Columns="1" Margin="0,0,0,12"/>
 
             <!-- Daily Token Breakdown Chart -->
             <Border Style="{DynamicResource AppleCardStyle}" Height="195" Margin="0,0,0,12">

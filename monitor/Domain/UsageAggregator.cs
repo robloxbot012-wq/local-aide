@@ -36,42 +36,15 @@ public static class UsageAggregator
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var list = new List<UsageRecord>();
-        DateTimeOffset? tokenMin = null;
-        DateTimeOffset? tokenMax = null;
-        var apiDates = new HashSet<DateTime>();
 
         foreach (var r in rawRecords)
         {
             if (!string.IsNullOrEmpty(r.SourceId) && !seen.Add(r.SourceId))
                 continue;
             list.Add(r);
-
-            if (r.Tool == AiTool.Cursor
-                && r.TotalTokens > 0
-                && (r.Provenance == DataProvenance.Exact || r.Provenance == DataProvenance.Hybrid))
-            {
-                if (tokenMin == null || r.TimestampUtc < tokenMin) tokenMin = r.TimestampUtc;
-                if (tokenMax == null || r.TimestampUtc > tokenMax) tokenMax = r.TimestampUtc;
-                if (r.SourceId.StartsWith(CursorUsageEventParser.SourcePrefix, StringComparison.Ordinal))
-                    apiDates.Add(r.TimestampUtc.UtcDateTime.Date);
-            }
         }
 
-        if (tokenMin == null || tokenMax == null) return list;
-
-        var minDate = tokenMin.Value.UtcDateTime.Date;
-        var maxDate = tokenMax.Value.UtcDateTime.Date;
-
-        return list.Where(r =>
-        {
-            if (r.Tool != AiTool.Cursor) return true;
-            var day = r.TimestampUtc.UtcDateTime.Date;
-            if (r.Provenance == DataProvenance.Estimated || r.TotalTokens == 0)
-                return day < minDate || day > maxDate;
-            if (apiDates.Contains(day) && !r.SourceId.StartsWith(CursorUsageEventParser.SourcePrefix, StringComparison.Ordinal))
-                return false;
-            return true;
-        }).ToList();
+        return list;
     }
 
     public static bool IsInWindow(DateOnly recordLocalDate, DateOnly todayLocal, TimeWindow window) => window switch
@@ -529,10 +502,6 @@ public static class UsageAggregator
             (AiTool.LocalAide, _) => $"Exact from {reqs:N0} local runs",
             (AiTool.Antigravity, _) => $"Exact from {reqs:N0} Gemini/AG turns",
             (AiTool.GrokCli, _) => $"Exact from {reqs:N0} Grok usage turns",
-            (AiTool.Cursor, DataProvenance.Exact) when toks == 0 => $"{reqs:N0} real ops · import CSV for tokens",
-            (AiTool.Cursor, DataProvenance.Exact) => $"Exact from {reqs:N0} Cursor rows",
-            (AiTool.Cursor, DataProvenance.Hybrid) => $"Cursor account tokens, dollars estimated ({reqs:N0} requests)",
-            (AiTool.Cursor, DataProvenance.Estimated) => $"{reqs:N0} Cursor composer ops",
             _ => $"{reqs:N0} requests"
         };
     }

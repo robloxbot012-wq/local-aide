@@ -13,17 +13,15 @@ namespace LocalAideMonitor.Views;
 
 public partial class CloudView : UserControl
 {
-    public static readonly string[] ProviderFilterLabels = { "All Cloud", "Antigravity", "Gemini Family", "Cursor" };
+    public static readonly string[] ProviderFilterLabels = { "All Cloud", "Antigravity", "Gemini Family" };
 
-    private enum CloudFilter { All, Antigravity, Gemini, Cursor }
+    private enum CloudFilter { All, Antigravity, Gemini }
 
     private readonly ProvenanceBadge _overallBadge = new();
     private CloudDashboardSnapshot _lastSnap = CloudDashboardSnapshot.Empty;
     private TimeWindow _lastWindow = TimeWindow.Days7;
     private CloudFilter _filter = CloudFilter.All;
     private bool _showProjectsInsteadOfTools;
-
-    public event Action? ImportCursorCsvRequested;
 
     public CloudView()
     {
@@ -45,23 +43,6 @@ public partial class CloudView : UserControl
         };
     }
 
-    private void ImportCsvButton_Click(object sender, RoutedEventArgs e) => ImportCursorCsvRequested?.Invoke();
-
-    private void OpenCursorUsageButton_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "https://cursor.com/dashboard?tab=usage",
-                UseShellExecute = true
-            });
-        }
-        catch
-        {
-        }
-    }
-
     public void Render(CloudDashboardSnapshot snap, TimeWindow window)
     {
         _lastSnap = snap;
@@ -81,9 +62,8 @@ public partial class CloudView : UserControl
         FilterCaptionText.Text = _filter switch
         {
             CloudFilter.Gemini => "Showing all Gemini-family models (primarily run inside Antigravity) — totals never double-counted.",
-            CloudFilter.Cursor => "Showing Cursor account usage. CSV import fills dates the account pull does not cover.",
             CloudFilter.Antigravity => "Showing exact token counts streamed from Antigravity transcript logs.",
-            _ => "Combining Antigravity, Gemini, and Cursor."
+            _ => "Combining Antigravity and Gemini."
         };
 
         KpiCloudTotal.Text = Formatters.FormatCount(mainTok);
@@ -135,7 +115,6 @@ public partial class CloudView : UserControl
         {
             CloudFilter.Antigravity => cloudOnly.Where(m => m.PrimaryTool == AiTool.Antigravity),
             CloudFilter.Gemini => cloudOnly.Where(m => m.Family == ModelFamily.Gemini),
-            CloudFilter.Cursor => cloudOnly.Where(m => m.PrimaryTool == AiTool.Cursor),
             _ => cloudOnly
         };
     }
@@ -143,7 +122,7 @@ public partial class CloudView : UserControl
     private void RenderProviderCards(List<ProviderSummary> cloudTools)
     {
         ProviderCardsGrid.Children.Clear();
-        var targets = new[] { AiTool.Antigravity, AiTool.Cursor };
+        var targets = new[] { AiTool.Antigravity };
         for (int i = 0; i < targets.Length; i++)
         {
             var tool = targets[i];
@@ -152,7 +131,7 @@ public partial class CloudView : UserControl
             {
                 Style = (Style)FindResource("AppleCardStyle"),
                 Padding = new Thickness(14, 12, 14, 12),
-                Margin = i == 0 ? new Thickness(0, 0, 6, 0) : new Thickness(6, 0, 0, 0)
+                Margin = new Thickness(0)
             };
             var sp = new StackPanel();
             var top = new DockPanel();

@@ -92,17 +92,13 @@ public sealed class CollectorAndParserTests
             using var openWriter = new SqliteConnection($"Data Source={dbPath}");
             openWriter.Open();
 
-            var buckets = CursorCollector.ParseCursorTrackingDb(dbPath, CancellationToken.None);
-            var b = Assert.Single(buckets);
-            Assert.Equal("Token monitor", b.ProjectName);
-            Assert.Equal(ModelFamily.Grok, b.Family);
-            Assert.Equal(0L, b.UncachedInputTokens);
-            Assert.Equal(0L, b.CacheReadTokens);
-            Assert.Equal(0L, b.OutputTokens);
-            Assert.Equal(1, b.RequestCount);
-            Assert.Null(b.ExactCostUsd);
-            Assert.Equal(0m, b.EstimatedCostUsd);
-            Assert.Equal(DataProvenance.Exact, b.Provenance);
+            var count = SafeSqliteReader.ReadWithSnapshot(dbPath, conn =>
+            {
+                using var q = conn.CreateCommand();
+                q.CommandText = "SELECT COUNT(*) FROM ai_code_hashes;";
+                return Convert.ToInt32(q.ExecuteScalar());
+            });
+            Assert.Equal(1, count);
         }
         finally
         {

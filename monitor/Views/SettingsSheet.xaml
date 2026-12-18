@@ -39,20 +39,6 @@
                 <!-- Scrollable Settings Form -->
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
                     <StackPanel>
-                        <!-- Cursor CSV Import -->
-                        <Border Style="{DynamicResource AppleCardStyle}" Margin="0,0,0,12">
-                            <StackPanel>
-                                <TextBlock Text="CURSOR EXACT USAGE CSV IMPORT" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold"/>
-                                <TextBlock x:Name="CsvStatusText" Text="No CSV imported yet (using estimated local tracking DB)." Style="{DynamicResource TypeCallout}" Margin="0,4,0,8" TextWrapping="Wrap"/>
-                                <StackPanel Orientation="Horizontal">
-                                    <Button Content="Import Cursor CSV..." Style="{DynamicResource AppleSecondaryButton}"
-                                            motion:FluidBehaviors.PressScaleEnabled="True" Click="ImportCsv_Click" Margin="0,0,8,0"/>
-                                    <Button Content="Clear Imported CSV" Style="{DynamicResource AppleSecondaryButton}"
-                                            motion:FluidBehaviors.PressScaleEnabled="True" Click="ClearCsv_Click"/>
-                                </StackPanel>
-                            </StackPanel>
-                        </Border>
-
                         <!-- Optional API Keys (DPAPI Encrypted) -->
                         <Border Style="{DynamicResource AppleCardStyle}" Margin="0,0,0,12">
                             <StackPanel>

@@ -36,7 +36,6 @@ public sealed class CloudTelemetryCoordinator : IDisposable
         {
             new LocalAideUsageAdapter(),
             new AntigravityCollector(),
-            new CursorCollector(settingsStore),
             new GeminiCliCollector()
         };
     }

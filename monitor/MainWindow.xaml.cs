@@ -72,11 +72,6 @@ public partial class MainWindow : Window
         };
 
         OverviewPanel.NavigateRequested += sec => NavigateTo(sec);
-        CloudPanel.ImportCursorCsvRequested += () =>
-        {
-            if (_settingsStore != null && _cloudCoord != null)
-                SettingsOverlay.TriggerCursorCsvImport(_settingsStore, _cloudCoord);
-        };
         GitHubPanel.RefreshRequested += async () =>
         {
             if (_githubCollector != null)
@@ -211,7 +206,7 @@ public partial class MainWindow : Window
         (PageTitleText.Text, PageSubtitleText.Text) = _activeSection switch
         {
             NavSection.Local => ("Local LLMs & Training", "Live ServerPC inference slots, LoRA training & saved loss history"),
-            NavSection.Cloud => ("Cloud AI Usage", "Cursor, Antigravity, and Gemini token breakdown"),
+            NavSection.Cloud => ("Cloud AI Usage", "Antigravity and Gemini token breakdown"),
             NavSection.GitHub => ("GitHub Activity", "Pushes, commits & pull requests across repositories"),
             _ => ("Overview", "Unified Local vs. Cloud token share, streaks & GitHub pulse")
         };

@@ -158,23 +158,23 @@ public sealed class IncrementalCacheStore
             {
                 if (string.IsNullOrEmpty(e.Path) || e.Buckets == null) continue;
                 var kept = new List<CachedFileBucket>(e.Buckets.Count);
-                bool droppedGrok = false;
+                bool droppedLegacy = false;
                 foreach (var bucket in e.Buckets)
                 {
-                    if (bucket.Tool == AiTool.GrokCli)
+                    if (bucket.Tool == AiTool.GrokCli || bucket.Tool == AiTool.Cursor)
                     {
-                        droppedGrok = true;
+                        droppedLegacy = true;
                         continue;
                     }
                     kept.Add(bucket);
                 }
                 if (kept.Count == 0)
                 {
-                    if (droppedGrok) _dirty = true;
+                    if (droppedLegacy) _dirty = true;
                     continue;
                 }
-                _entries[e.Path] = droppedGrok ? e with { Buckets = kept } : e;
-                if (droppedGrok) _dirty = true;
+                _entries[e.Path] = droppedLegacy ? e with { Buckets = kept } : e;
+                if (droppedLegacy) _dirty = true;
             }
         }
         catch

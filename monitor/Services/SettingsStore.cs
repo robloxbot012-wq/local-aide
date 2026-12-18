@@ -20,18 +20,15 @@ public sealed class SettingsStore
     private readonly string _stateDir;
     private readonly string _settingsPath;
     private readonly string _secretsPath;
-    private readonly string _cursorImportsPath;
 
     public SettingsStore(string stateDir)
     {
         _stateDir = stateDir;
         _settingsPath = Path.Combine(stateDir, "monitor-settings.json");
         _secretsPath = Path.Combine(stateDir, "monitor-secrets.bin");
-        _cursorImportsPath = Path.Combine(stateDir, "cursor-csv-imports.json");
     }
 
     public string StateDir => _stateDir;
-    public string CursorImportsPath => _cursorImportsPath;
 
     public AppSettings LoadSettings()
     {
@@ -78,27 +75,5 @@ public sealed class SettingsStore
         string tmp = _secretsPath + ".tmp";
         File.WriteAllBytes(tmp, encrypted);
         File.Move(tmp, _secretsPath, overwrite: true);
-    }
-
-    public IReadOnlyList<UsageRecord> LoadImportedCursorRecords()
-    {
-        try
-        {
-            if (!File.Exists(_cursorImportsPath)) return Array.Empty<UsageRecord>();
-            var list = JsonSerializer.Deserialize<List<UsageRecord>>(File.ReadAllText(_cursorImportsPath));
-            return list ?? (IReadOnlyList<UsageRecord>)Array.Empty<UsageRecord>();
-        }
-        catch
-        {
-            return Array.Empty<UsageRecord>();
-        }
-    }
-
-    public void SaveImportedCursorRecords(IReadOnlyList<UsageRecord> records)
-    {
-        Directory.CreateDirectory(_stateDir);
-        string tmp = _cursorImportsPath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(records));
-        File.Move(tmp, _cursorImportsPath, overwrite: true);
     }
 }
