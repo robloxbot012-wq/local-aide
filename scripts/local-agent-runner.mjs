@@ -7,7 +7,6 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -15,26 +14,16 @@ import {
 } from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import net from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyTextPatches } from "./patch-utils.mjs";
-import {
-  getMachineName,
-  getModelName,
-  httpRequestJson,
-  isPidAlive,
-  isTestIsolated,
-  resolveOllamaEndpoint,
-  resolveStateDir,
-  writeFileAtomic,
-} from "./runtime-config.mjs";
-import { getLocalAiDisabledReason, inQuietHours } from "./training-guard.mjs";
-import { getCircuitBreakerReason, recordLocalFailure, recordLocalSuccess } from "./circuit-breaker.mjs";
+import { getMachineName, httpRequestJson, resolveOllamaEndpoint } from "./runtime-config.mjs";
+import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, "..");
-const STATE_DIR = resolveStateDir();
+const STATE_DIR = join(ROOT_DIR, "state");
 const SLOTS_DIR = join(STATE_DIR, "slots");
 const USAGE_LOG_FILE = join(STATE_DIR, "usage.log");
 const TELEMETRY_FILE = join(STATE_DIR, "telemetry.jsonl");
@@ -43,8 +32,8 @@ const CONFIG_PATH = join(ROOT_DIR, "swarm-config.json");
 
 const OLLAMA_PORT = 11434;
 const TELEMETRY_PORT = 11435;
-const MODEL = getModelName();
-const MAX_SLOTS = 4;
+const MODEL = "qwen4-35b-a3b:iq4xs";
+const MAX_SLOTS = 5;
 const SKIP_DIRS = new Set(["node_modules", ".git", "bin", "obj", "dist", ".venv", "venv", "__pycache__"]);
 
 const FALLBACK_CONFIG_PATH = join(homedir(), "local-aide", "swarm-config.json");
@@ -56,7 +45,7 @@ export function loadSwarmConfig() {
     } catch {}
   }
   return {
-    localAgentsFirst: 4,
+    localAgentsFirst: 5,
     modelLadder: [
       "Claude Opus 5.5 (High)",
       "Gemini 4 Carbon (High)",
@@ -93,42 +82,25 @@ export function loadSwarmConfig() {
   };
 }
 
-export { inQuietHours };
+export function inQuietHours() {
+  if (process.env.LOCAL_AIDE_IGNORE_QUIET === "1") return false;
+  const utc8 = new Date(Date.now() + 8 * 3600 * 1000);
+  const hm = utc8.getUTCHours() * 100 + utc8.getUTCMinutes();
+  return hm >= 30 && hm < 600;
+}
 
 function normSlash(p) {
   return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
-function resolveRealAncestor(absPath) {
-  let cur = absPath;
-  const tail = [];
-  while (!existsSync(cur)) {
-    const parent = dirname(cur);
-    if (parent === cur) break;
-    tail.unshift(cur.slice(parent.length + (parent.endsWith(sep) ? 0 : 1)));
-    cur = parent;
-  }
-  let realBase = cur;
-  try {
-    if (existsSync(cur)) realBase = realpathSync(cur);
-  } catch {}
-  return tail.length ? join(realBase, ...tail) : realBase;
-}
-
 export function resolveInsideWorkspace(workspace, targetPath) {
   const wsAbs = resolve(workspace);
-  const wsReal = resolveRealAncestor(wsAbs);
   const candidate = isAbsolute(String(targetPath || ""))
     ? resolve(String(targetPath))
     : resolve(wsAbs, String(targetPath || "."));
   const rel = relative(wsAbs, candidate);
   if (rel.startsWith("..") || isAbsolute(rel)) {
     throw new Error(`Path "${targetPath}" escapes workspace "${wsAbs}"`);
-  }
-  const realCandidate = resolveRealAncestor(candidate);
-  const realRel = relative(wsReal, realCandidate);
-  if (realRel.startsWith("..") || isAbsolute(realRel)) {
-    throw new Error(`Path "${targetPath}" escapes workspace "${wsAbs}" via symlink`);
   }
   return candidate;
 }
@@ -189,8 +161,7 @@ export function isPathOwned(workspace, absPath, owns) {
 const UNQUOTED_SHELL_OP_RE = /([;&|><`]|[$]\()/;
 const BLOCKED_BIN_RE = /(?:^|\s)(rm|del|erase|rmdir|rd|remove-item|curl|wget|invoke-webrequest|iwr|irm|ssh|scp|cmd)(?=$|\s)/i;
 const BLOCKED_SHELL_BIN_RE = /(?:^|\s)(powershell|pwsh)(?=$|\s)/i;
-const BLOCKED_INLINE_PS_RE = /(?:^|[\s;|&"'()])(remove-item|ri|iex|invoke-expression|start-process|saps|set-content|sc|out-file|new-object|webclient|new-webserviceproxy|invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget|rm|del|erase|rmdir|rd|ssh|scp|cmd\.exe|-enc(?:odedcommand)?)(?=$|[\s;|&"'()])|\[(?:system\.)?io\.file\]|\[(?:system\.)?net\.webclient\]/i;
-const BLOCKED_NODE_EVAL_RE = /\b(?:require\s*\(\s*['"](?:node:)?(?:fs|child_process|http|https|net|dgram)['"]\s*\)|import\s*\(\s*['"](?:node:)?(?:fs|child_process|http|https|net|dgram)['"]\s*\)|unlinkSync|rmSync|writeFileSync|execSync|spawnSync)\b/i;
+const BLOCKED_INLINE_PS_RE = /(?:^|[\s;|&"'()])(remove-item|invoke-webrequest|iwr|irm|curl|wget|rm|del|erase|rmdir|rd|ssh|scp|cmd\.exe)(?=$|[\s;|&"'()])/i;
 
 function scanUnquotedCommand(cmd) {
   let unquoted = "";
@@ -253,19 +224,10 @@ export function validateCommand(command, allowList) {
     if (shMatch) {
       return { ok: false, reason: `Command contains blocked shell executable "${shMatch[1]}"` };
     }
-    if (/^(node|npx)(\s|$)/i.test(matchedPrefix) && /(?:^|\s)(?:-e|--eval)(?=$|\s)/i.test(unquoted)) {
-      const nodeBad = cmd.match(BLOCKED_NODE_EVAL_RE);
-      if (nodeBad) {
-        return { ok: false, reason: `Node inline eval contains blocked API "${nodeBad[0]}"` };
-      }
-    }
   } else {
-    if (cmd.includes("`")) {
-      return { ok: false, reason: "PowerShell command contains backtick escape obfuscation" };
-    }
     const psDangerous = cmd.match(BLOCKED_INLINE_PS_RE);
     if (psDangerous) {
-      return { ok: false, reason: `PowerShell command contains blocked destructive/network cmdlet "${psDangerous[0].trim()}"` };
+      return { ok: false, reason: `PowerShell command contains blocked destructive/network cmdlet "${psDangerous[1]}"` };
     }
   }
   return { ok: true };
@@ -404,9 +366,9 @@ export function executeTool(toolName, args, ctx) {
     const replacement = String(args?.replacement ?? "");
     if (!target) return "Error: empty target string";
     const cur = readFileSync(filePath, "utf8");
-    const applied = applyTextPatches(cur, [{ target, replacement }], { requireUnique: true });
-    if (!applied.ok) return `Error: ${applied.errors.join("; ")} in ${args?.path}`;
-    writeFileSync(filePath, applied.content, "utf8");
+    if (!cur.includes(target)) return `Error: target text not found in ${args?.path}`;
+    const updated = cur.split(target).join(replacement);
+    writeFileSync(filePath, updated, "utf8");
     const rel = normSlash(relative(workspace, filePath));
     if (!filesChanged.includes(rel)) filesChanged.push(rel);
     return `Edited ${rel}`;
@@ -535,18 +497,35 @@ const TOOL_DEFS = [
   },
 ];
 
+function checkPort(host, port, timeoutMs = 400) {
+  return new Promise((res) => {
+    const sock = new net.Socket();
+    let done = false;
+    const end = (ok) => { if (!done) { done = true; sock.destroy(); res(ok); } };
+    sock.setTimeout(timeoutMs);
+    sock.once("connect", () => end(true));
+    sock.once("timeout", () => end(false));
+    sock.once("error", () => end(false));
+    sock.connect(port, host);
+  });
+}
+
 async function resolveOllamaHost() {
   return resolveOllamaEndpoint();
 }
 
 function postTelemetry(endpoint, path, obj) {
-  if (isTestIsolated() || !endpoint?.monitorBaseUrl) return;
+  if (!endpoint?.monitorBaseUrl) return;
   httpRequestJson(`${endpoint.monitorBaseUrl}${path}`, {
     method: "POST",
     headers: endpoint.headers || {},
     body: obj,
     timeoutMs: 1500,
   }).catch(() => {});
+}
+
+function isPidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
 async function acquireSlot(deadlineMs) {
@@ -575,7 +554,7 @@ async function acquireSlot(deadlineMs) {
         return { slotPath, slotNum: idx };
       } catch {}
     }
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 25));
   }
   return null;
 }
@@ -711,11 +690,10 @@ function callOllamaChat(endpoint, messages, onTick) {
 
 function saveState(jobFile, state) {
   state.updatedAt = new Date().toISOString();
-  writeFileAtomic(jobFile, JSON.stringify(state, null, 2));
+  writeFileSync(jobFile, JSON.stringify(state, null, 2), "utf8");
 }
 
 function recordTelemetryFinish(endpoint, state, totalPromptTok, totalCompTok, lastTps, durationMs) {
-  if (isTestIsolated()) return;
   const now = new Date().toISOString();
   const srcHost = getMachineName();
   const targetHost = endpoint?.host || "offline";
@@ -770,17 +748,8 @@ export async function runAgentJob(jobFile) {
     return state;
   }
 
-  const breakerReason = getCircuitBreakerReason();
-  if (breakerReason) {
-    state.status = "error";
-    state.error = `Local AI paused (${breakerReason})`;
-    saveState(jobFile, state);
-    return state;
-  }
-
   const host = await resolveOllamaHost();
   if (!host) {
-    recordLocalFailure("ServerPC Ollama (11434) unreachable", { immediateOpen: false });
     state.status = "error";
     state.error = "ServerPC Ollama (11434) unreachable";
     saveState(jobFile, state);

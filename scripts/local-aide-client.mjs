@@ -20,6 +20,7 @@ import https from "node:https";
 import { join, resolve } from "node:path";
 import {
   detectCallerPlatform,
+  getCallerTag,
   getMachineName,
   getModelName,
   httpRequestJson,
@@ -39,7 +40,8 @@ const USAGE_LOG = join(STATE_DIR, "usage.log");
 const TELEMETRY_LOG = join(STATE_DIR, "telemetry.jsonl");
 const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
 const LAST_LLM_CALL_FILE = join(STATE_DIR, "last-llm-call.txt");
-const MAX_SLOTS = 4;
+const MAX_SLOTS = 5;
+const KEEP_ALIVE_HTTP_AGENT = new http.Agent({ keepAlive: true, maxSockets: 16 });
 const MAX_FILES_CHARS = 80000;
 const SLOT_WAIT_MAX_MS = 12000;
 const SHORT_CIRCUIT_MAX_CHARS = 1800;
@@ -144,7 +146,7 @@ async function acquireSlot(timeoutMs = SLOT_WAIT_MAX_MS) {
         return { slotNum: i, slotPath };
       } catch {}
     }
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 25));
   }
   return null;
 }
@@ -607,7 +609,49 @@ function runLocalGitDiff(repoDir, staged, timeoutMs = 20000) {
   }
 }
 
+const DIRECT_BIN_ALLOW = new Set(["git", "node", "python", "dotnet", "rg", "npm", "npx", "pytest", "cargo", "go"]);
+
+function trySplitSimpleCommand(command) {
+  const trimmed = String(command || "").trim();
+  if (!trimmed || /[|&;><$`()\r\n]/.test(trimmed)) return null;
+  const parts = [];
+  let cur = "";
+  let quote = null;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) { parts.push(cur); cur = ""; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (quote) return null;
+  if (cur) parts.push(cur);
+  if (parts.length === 0) return null;
+  const exe = parts[0].toLowerCase().replace(/\.exe$/, "");
+  if (!DIRECT_BIN_ALLOW.has(exe)) return null;
+  return { exe: parts[0], args: parts.slice(1) };
+}
+
 function runLocalCommand(command, cwd, timeoutMs = 60000) {
+  const direct = trySplitSimpleCommand(command);
+  if (direct) {
+    const res = spawnSync(direct.exe, direct.args, {
+      cwd: cwd || process.cwd(),
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: timeoutMs,
+    });
+    if (!res.error) {
+      const out = `${res.stdout || ""}${res.stderr ? "\n" + res.stderr : ""}`.trim();
+      return { code: typeof res.status === "number" ? res.status : 1, out };
+    }
+  }
   const isWin = process.platform === "win32";
   const shell = isWin ? "powershell.exe" : "/bin/sh";
   const shellArgs = isWin ? ["-NoProfile", "-Command", command] : ["-c", command];
@@ -649,11 +693,17 @@ function streamOllamaChat(
     }
     const mod = parsed.protocol === "https:" ? https : http;
     const bodyBuf = Buffer.from(JSON.stringify(payloadObj), "utf8");
+    const sysMsg = Array.isArray(payloadObj?.messages) ? payloadObj.messages.find((m) => m?.role === "system") : null;
+    const prefixHash = sysMsg && typeof sysMsg.content === "string" && sysMsg.content.length >= 64
+      ? crypto.createHash("sha256").update(sysMsg.content.slice(0, 8192)).digest("hex").slice(0, 16)
+      : "";
     const headers = {
       ...(endpoint.headers || {}),
       "Content-Type": "application/json; charset=utf-8",
       Accept: "application/x-ndjson",
       "Content-Length": bodyBuf.length,
+      "X-Aide-Priority": "interactive",
+      ...(prefixHash ? { "X-Aide-Prefix-Hash": prefixHash } : {}),
     };
 
     const effectiveTtftMs = Math.max(1000, Math.min(timeoutMs, ttftMs));
@@ -860,6 +910,7 @@ export async function runLocalAide(input = {}) {
       jobId: crypto.randomBytes(6).toString("hex"),
       slot: 0,
       sourceHost: getMachineName(),
+      caller: getCallerTag(input?.callerPlatform),
       targetHost: "fast-direct",
       model: "fast-direct",
       mode,
@@ -994,6 +1045,7 @@ export async function runLocalAide(input = {}) {
             jobId,
             slot: 0,
             sourceHost: getMachineName(),
+            caller: getCallerTag(input?.callerPlatform),
             targetHost: "cache",
             model,
             mode: modeTag,
@@ -1100,6 +1152,7 @@ export async function runLocalAide(input = {}) {
       jobId,
       slot: slot.slotNum,
       sourceHost: getMachineName(),
+      caller: getCallerTag(input?.callerPlatform),
       targetHost: endpoint.host,
       model,
       mode: modeTag,
@@ -1167,6 +1220,7 @@ export async function runLocalAide(input = {}) {
         jobId,
         slot: slot.slotNum,
         sourceHost: getMachineName(),
+        caller: getCallerTag(input?.callerPlatform),
         targetHost: endpoint.host,
         model: "triage-direct",
         mode: modeTag,
@@ -1190,6 +1244,7 @@ export async function runLocalAide(input = {}) {
       jobId,
       slot: slot.slotNum,
       sourceHost: getMachineName(),
+      caller: getCallerTag(input?.callerPlatform),
       targetHost: endpoint.host,
       model,
       mode: modeTag,
@@ -1281,6 +1336,7 @@ export async function runLocalAide(input = {}) {
     jobId,
     slot: slot.slotNum,
     sourceHost: getMachineName(),
+    caller: getCallerTag(input?.callerPlatform),
     targetHost: endpoint.host,
     model,
     mode: modeTag,

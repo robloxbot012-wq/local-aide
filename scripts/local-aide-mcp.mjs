@@ -13,11 +13,13 @@ import {
 import { applyTextPatches } from "./patch-utils.mjs";
 import {
   detectCallerPlatform,
+  getCallerTag,
   getMachineName,
   httpRequestJson,
   isTestIsolated,
   resolveMonitorEndpoint,
   resolveStateDir,
+  setDetectedMcpClientName,
   writeFileAtomic,
 } from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
@@ -55,11 +57,11 @@ function getMaxLocalSlots() {
   try {
     if (existsSync(CONFIG_PATH)) {
       const cfg = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
-      const n = Number(cfg?.localAgentsFirst || 4);
+      const n = Number(cfg?.localAgentsFirst || 5);
       if (Number.isInteger(n) && n >= 1 && n <= 16) return n;
     }
   } catch {}
-  return 4;
+  return 5;
 }
 
 const SKIP_DIRS = new Set([
@@ -105,6 +107,7 @@ function recordLocalTool(mode, savedTokens, durationMs, inBytes, outBytes, summa
       jobId: Math.random().toString(16).slice(2, 14),
       slot: 0,
       sourceHost: host,
+      caller: getCallerTag(),
       targetHost: "in-process",
       model: "zero-llm-parser",
       mode,
@@ -146,7 +149,7 @@ function loadSwarmConfig() {
       if (existsSync(p)) return JSON.parse(readFileSync(p, "utf8"));
     } catch {}
   }
-  return { localAgentsFirst: 4, agent: { maxSteps: 60, maxMinutes: 30 } };
+  return { localAgentsFirst: 5, agent: { maxSteps: 60, maxMinutes: 30 } };
 }
 
 function normalizeMaxSteps(requested, fallback = 60) {
@@ -421,14 +424,14 @@ const TOOLS = [
   {
     name: "local_agent",
     description:
-      "Manage up to 4 parallel local qwen4 agents (0 cloud tokens). Actions: start (tasks=[{name,prompt,owns,workspace,maxSteps}]), status, wait (waitMode='any'|'all', <=50s), swarm.",
+      "Manage up to 5 parallel local qwen4 agents (0 cloud tokens). Actions: start (tasks=[{name,prompt,owns,workspace,maxSteps}]), status, wait (waitMode='any'|'all', <=50s), swarm.",
     inputSchema: {
       type: "object",
       properties: {
         action: { type: "string", enum: ["start", "status", "wait", "swarm"] },
         tasks: {
           type: "array",
-          description: "start: up to 4 agent tasks. swarm: up to 3 one-shot prompts ({name,prompt,files}).",
+          description: "start: up to 5 agent tasks. swarm: up to 3 one-shot prompts ({name,prompt,files}).",
           items: {
             type: "object",
             properties: {
@@ -533,6 +536,9 @@ rl.on("line", async (line) => {
   const { id, method, params } = req;
 
   if (method === "initialize") {
+    if (params?.clientInfo?.name) {
+      setDetectedMcpClientName(params.clientInfo.name);
+    }
     send({
       jsonrpc: "2.0",
       id,
@@ -679,7 +685,7 @@ rl.on("line", async (line) => {
           return;
         }
         const swarmCfg = loadSwarmConfig();
-        const MAX_LOCAL_SLOTS = Math.max(1, Math.min(8, Number(swarmCfg?.localAgentsFirst || 4)));
+        const MAX_LOCAL_SLOTS = Math.max(1, Math.min(8, Number(swarmCfg?.localAgentsFirst || 5)));
         const defaultMaxSteps = swarmCfg?.agent?.maxSteps || 60;
         const tasks = Array.isArray(a.tasks) ? a.tasks.slice(0, MAX_LOCAL_SLOTS) : [];
         if (tasks.length === 0) {
@@ -793,7 +799,7 @@ rl.on("line", async (line) => {
       }
 
       if (op === "agent:wait") {
-        const MAX_LOCAL_SLOTS = 4;
+        const MAX_LOCAL_SLOTS = getMaxLocalSlots();
         const ids = Array.isArray(a.jobIds) ? a.jobIds.map(String).filter(Boolean) : [];
         if (ids.length === 0) {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_agent_wait: empty jobIds" }], isError: true } });
