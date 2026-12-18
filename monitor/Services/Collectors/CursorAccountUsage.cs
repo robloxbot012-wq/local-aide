@@ -29,6 +29,7 @@ public sealed class CursorAccountUsage
     public const int MaxPages = 100;
     public static readonly TimeSpan MinimumInterval = TimeSpan.FromHours(1);
     public static readonly TimeSpan RecentWindow = TimeSpan.FromHours(48);
+    public static readonly TimeSpan MaxPullDuration = TimeSpan.FromSeconds(18);
 
     private const string SafeStoragePrefix = "cursor-safe-storage:v1:";
     private const string ServicePath = "/aiserver.v1.DashboardService/GetFilteredUsageEvents";
@@ -76,34 +77,52 @@ public sealed class CursorAccountUsage
         CancellationToken ct)
     {
         string url = auth.BackendUrl.TrimEnd('/') + ServicePath;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var first = await FetchPageAsync(auth, url, startUtc, endUtc, 1, null, ct);
         if (!first.Ok || first.Body == null)
             return new AccountPullResult(false, Array.Empty<UsageRecord>(), first.Warning ?? "Cursor account: usage request failed (network).");
-        if (!CursorUsageEventParser.TryParse(first.Body, out var firstRecords))
+        if (!CursorUsageEventParser.TryParse(first.Body, out var firstRecords, out int firstRawCount))
             return new AccountPullResult(false, Array.Empty<UsageRecord>(), "Cursor account: usage request failed (HTTP 200).");
 
+        string? activeNonce = first.NextNonce;
         int total = ReadTotal(first.Body);
         var records = new List<UsageRecord>(firstRecords);
-        if (firstRecords.Count < PageSize)
+        if (firstRawCount == 0 || (firstRawCount < PageSize && total <= firstRawCount))
             return new AccountPullResult(true, records, null);
 
         int pages = total > 0
             ? (int)Math.Min(int.MaxValue, ((long)total + PageSize - 1L) / PageSize)
             : MaxPages;
         int lastPage = Math.Min(Math.Max(pages, 1), MaxPages);
+        bool hitBudget = false;
         for (int page = 2; page <= lastPage; page++)
         {
-            var next = await FetchPageAsync(auth, url, startUtc, endUtc, page, null, ct);
+            if (sw.Elapsed >= MaxPullDuration)
+            {
+                hitBudget = true;
+                break;
+            }
+            var next = await FetchPageAsync(auth, url, startUtc, endUtc, page, activeNonce, ct);
+            if (!string.IsNullOrEmpty(next.NextNonce))
+                activeNonce = next.NextNonce;
             if (!next.Ok || next.Body == null)
+            {
+                if (records.Count > 0)
+                    return new AccountPullResult(true, records, next.Warning ?? "Cursor account: usage request failed (network).");
                 return new AccountPullResult(false, Array.Empty<UsageRecord>(), next.Warning ?? "Cursor account: usage request failed (network).");
-            if (!CursorUsageEventParser.TryParse(next.Body, out var pageRecords))
+            }
+            if (!CursorUsageEventParser.TryParse(next.Body, out var pageRecords, out int pageRawCount))
+            {
+                if (records.Count > 0)
+                    return new AccountPullResult(true, records, "Cursor account: usage request failed (HTTP 200).");
                 return new AccountPullResult(false, Array.Empty<UsageRecord>(), "Cursor account: usage request failed (HTTP 200).");
+            }
             records.AddRange(pageRecords);
-            if (pageRecords.Count < PageSize)
+            if (pageRawCount == 0 || (pageRawCount < PageSize && total <= page * PageSize))
                 return new AccountPullResult(true, records, null);
         }
 
-        string? warning = pages > MaxPages
+        string? warning = (pages > MaxPages || hitBudget)
             ? $"Cursor account: usage truncated at {records.Count.ToString("N0", CultureInfo.InvariantCulture)} events."
             : null;
         return new AccountPullResult(true, records, warning);
@@ -119,10 +138,13 @@ public sealed class CursorAccountUsage
         CancellationToken ct)
     {
         var response = await SendAsync(auth, url, startUtc, endUtc, page, nonce, ct);
-        if (response.Status == HttpStatusCode.Unauthorized && string.IsNullOrEmpty(nonce) && !string.IsNullOrEmpty(response.Nonce))
+        string? nextNonce = !string.IsNullOrEmpty(response.Nonce) ? response.Nonce : nonce;
+        if (response.Status == HttpStatusCode.Unauthorized && !string.IsNullOrEmpty(response.Nonce) && !string.Equals(response.Nonce, nonce, StringComparison.Ordinal))
         {
             response.DisposeBody();
             response = await SendAsync(auth, url, startUtc, endUtc, page, response.Nonce, ct);
+            if (!string.IsNullOrEmpty(response.Nonce))
+                nextNonce = response.Nonce;
         }
 
         if (response.Status != HttpStatusCode.OK)
@@ -130,10 +152,10 @@ public sealed class CursorAccountUsage
             string warning = response.NotLoggedIn
                 ? "Cursor account: usage request failed (HTTP 401 ERROR_NOT_LOGGED_IN)."
                 : $"Cursor account: usage request failed (HTTP {(int)response.Status}).";
-            return PageFetch.Fail(warning);
+            return PageFetch.Fail(warning, nextNonce);
         }
 
-        return PageFetch.Success(response.Body);
+        return PageFetch.Success(response.Body, nextNonce);
     }
 
     private async Task<RawResponse> SendAsync(
@@ -398,18 +420,20 @@ WHERE key IN ('cursorAuth/accessToken', 'cursorAuth/dpopKey', 'cursorAuth/stored
 
     private readonly struct PageFetch
     {
-        private PageFetch(bool ok, string? body, string? warning)
+        private PageFetch(bool ok, string? body, string? warning, string? nextNonce)
         {
             Ok = ok;
             Body = body;
             Warning = warning;
+            NextNonce = nextNonce;
         }
 
         public bool Ok { get; }
         public string? Body { get; }
         public string? Warning { get; }
+        public string? NextNonce { get; }
 
-        public static PageFetch Success(string? body) => new(true, body, null);
-        public static PageFetch Fail(string warning) => new(false, null, warning);
+        public static PageFetch Success(string? body, string? nextNonce = null) => new(true, body, null, nextNonce);
+        public static PageFetch Fail(string warning, string? nextNonce = null) => new(false, null, warning, nextNonce);
     }
 }

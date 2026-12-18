@@ -11,8 +11,12 @@ public static class CursorUsageEventParser
     public const string SourcePrefix = "cursor-api:";
 
     public static bool TryParse(string json, out IReadOnlyList<UsageRecord> records)
+        => TryParse(json, out records, out _);
+
+    public static bool TryParse(string json, out IReadOnlyList<UsageRecord> records, out int rawEventCount)
     {
         records = Array.Empty<UsageRecord>();
+        rawEventCount = 0;
         if (string.IsNullOrWhiteSpace(json)) return false;
 
         try
@@ -23,6 +27,7 @@ public static class CursorUsageEventParser
                 || events.ValueKind != JsonValueKind.Array)
                 return false;
 
+            rawEventCount = events.GetArrayLength();
             var list = new List<UsageRecord>();
             foreach (var ev in events.EnumerateArray())
             {

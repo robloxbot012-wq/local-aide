@@ -229,6 +229,29 @@ public sealed class CursorAccountTests
         }
     }
 
+    [Fact]
+    public async Task CursorAccountPull_ContinuesPagingWhenZeroTokenEventsReduceParsedCount()
+    {
+        var handler = new ScriptedHandler();
+        var page1Items = new List<string>(CursorAccountUsage.PageSize);
+        for (int i = 0; i < CursorAccountUsage.PageSize - 1; i++)
+            page1Items.Add(OneEvent("p1-" + i));
+        // One zero-token event so parsed count is PageSize - 1, while raw count is PageSize
+        page1Items.Add("{\"timestamp\":\"1766000000000\",\"model\":\"grok-4.7\",\"usageEventId\":\"p1-empty\",\"tokenUsage\":{}}");
+        string page1Json = "{\"totalUsageEventsCount\":" + (CursorAccountUsage.PageSize + 2) + ",\"usageEventsDisplay\":[" + string.Join(",", page1Items) + "]}";
+        string page2Json = "{\"totalUsageEventsCount\":" + (CursorAccountUsage.PageSize + 2) + ",\"usageEventsDisplay\":[" + OneEvent("p2-0") + "," + OneEvent("p2-1") + "]}";
+        handler.Enqueue(Ok(page1Json));
+        handler.Enqueue(Ok(page2Json));
+
+        var pull = await new CursorAccountUsage(new HttpClient(handler, disposeHandler: false))
+            .PullAsync(Auth(), DateTimeOffset.UnixEpoch, new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero), CancellationToken.None);
+
+        Assert.True(pull.Ok);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(CursorAccountUsage.PageSize + 1, pull.Records.Count);
+        Assert.Contains(pull.Records, r => r.SourceId == "cursor-api:p2-1");
+    }
+
     private static string Events(string body) => "{\"usageEventsDisplay\":[" + body + "]}";
 
     private static string OneEvent(string id) =>
