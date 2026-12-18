@@ -544,8 +544,8 @@ async function resolveOllamaHost() {
 }
 
 function postTelemetry(endpoint, path, obj) {
-  if (isTestIsolated() || !endpoint?.monitorBaseUrl) return;
-  httpRequestJson(`${endpoint.monitorBaseUrl}${path}`, {
+  if (isTestIsolated() || !endpoint?.monitorBaseUrl) return Promise.resolve();
+  return httpRequestJson(`${endpoint.monitorBaseUrl}${path}`, {
     method: "POST",
     headers: endpoint.headers || {},
     body: obj,
@@ -756,7 +756,7 @@ function recordTelemetryFinish(endpoint, state, totalPromptTok, totalCompTok, la
     writeFileSync(LAST_CALL_FILE, now, "utf8");
     writeFileSync(join(STATE_DIR, "last-llm-call.txt"), now, "utf8");
   } catch {}
-  postTelemetry(endpoint, "/ingest/finish", rec);
+  return postTelemetry(endpoint, "/ingest/finish", rec);
 }
 
 export async function runAgentJob(jobFile) {
@@ -1025,7 +1025,7 @@ export async function runAgentJob(jobFile) {
     releaseSlot(slot.slotPath);
     state.durationMs = Date.now() - startMs;
     saveState(jobFile, state);
-    recordTelemetryFinish(host, state, totalPromptTok, totalCompTok, lastTps, state.durationMs);
+    await recordTelemetryFinish(host, state, totalPromptTok, totalCompTok, lastTps, state.durationMs);
   }
   return state;
 }
