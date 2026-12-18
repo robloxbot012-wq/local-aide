@@ -190,6 +190,13 @@ function buildLlamaServerArgs(cfg, host, port) {
     a.push("-kvu");
     if (cfg.kvUnifiedPerSlot) a.push("--kv-unified-per-slot", String(cfg.kvUnifiedPerSlot));
   }
+  if (Number(cfg.threads || 0) > 0) a.push("-t", String(Number(cfg.threads)));
+  if (Number.isFinite(Number(cfg.prio))) a.push("--prio", String(Number(cfg.prio)));
+  if (Number.isFinite(Number(cfg.poll))) a.push("--poll", String(Number(cfg.poll)));
+  if (cfg.specType && String(cfg.specType) !== "none") {
+    a.push("--spec-type", String(cfg.specType));
+    if (Number(cfg.specDraftMax || 0) > 0) a.push("--spec-draft-n-max", String(Number(cfg.specDraftMax)));
+  }
   if (Number(cfg.cacheReuse || 0) > 0) a.push("--cache-reuse", String(cfg.cacheReuse));
   const cacheRamMiB = Number.isFinite(Number(cfg.cacheRamMiB)) ? Number(cfg.cacheRamMiB) : 0;
   a.push("-cram", String(Math.max(0, cacheRamMiB)));

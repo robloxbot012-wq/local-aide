@@ -241,7 +241,7 @@ public sealed class StatsSnapshot
     [JsonPropertyName("serverOnline")] public bool ServerOnline { get; set; }
     [JsonPropertyName("quietHours")] public bool QuietHours { get; set; }
     [JsonPropertyName("serverHost")] public string ServerHost { get; set; } = "";
-    [JsonPropertyName("maxSlots")] public int MaxSlots { get; set; } = 4;
+    [JsonPropertyName("maxSlots")] public int MaxSlots { get; set; } = 5;
     [JsonPropertyName("activeSlots")] public int ActiveSlots { get; set; }
     [JsonPropertyName("currentTps")] public double CurrentTps { get; set; }
     [JsonPropertyName("avgTps")] public double AvgTps { get; set; }

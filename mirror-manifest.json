@@ -17,6 +17,7 @@
     "engine/engine-config.json",
     "engine/ensure-engine.cmd",
     "engine/llama-router.mjs",
+    "engine/serverpc-ram-cleanup.ps1",
     "engine/switch-engine.mjs",
     "hooks/antigravity-hooks.json",
     "hooks/cursor-hooks.json",

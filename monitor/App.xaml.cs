@@ -109,7 +109,7 @@ public partial class App : System.Windows.Application
             await Task.Delay(250);
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
             var json = await http.GetStringAsync("http://127.0.0.1:11439/stats");
-            if (!json.Contains("\"maxSlots\":4"))
+            if (!json.Contains("\"maxSlots\":5"))
             {
                 Environment.Exit(2);
                 return;

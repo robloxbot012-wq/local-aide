@@ -135,7 +135,7 @@
                             <Ellipse x:Name="SideDot" Width="8" Height="8" Fill="{DynamicResource SignalLocal}" Margin="0,0,6,0" VerticalAlignment="Center"/>
                             <TextBlock x:Name="SideServerText" Text="ServerPC Online" Style="{DynamicResource TypeBody}" FontWeight="SemiBold"/>
                         </StackPanel>
-                        <TextBlock x:Name="SideLiveMetrics" Text="0/4 slots · 0.0 t/s" Style="{DynamicResource TypeCaption}"/>
+                        <TextBlock x:Name="SideLiveMetrics" Text="0/5 slots · 0.0 t/s" Style="{DynamicResource TypeCaption}"/>
                         <TextBlock x:Name="SideGpuMetrics" Text="GPU 0% · —°C" Style="{DynamicResource TypeCaption}"/>
                     </StackPanel>
                 </Border>

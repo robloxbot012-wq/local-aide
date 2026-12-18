@@ -27,7 +27,7 @@
                 <StackPanel>
                     <TextBlock Text="ACTIVE SLOTS" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold"/>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,6,0,2">
-                        <TextBox x:Name="KpiSlots" Style="{DynamicResource SelectableReadOnlyText}" Text="0 / 4" FontFamily="{StaticResource DisplayFontFamily}" FontSize="28" FontWeight="SemiBold" Foreground="{DynamicResource AccentPrimary}"/>
+                        <TextBox x:Name="KpiSlots" Style="{DynamicResource SelectableReadOnlyText}" Text="0 / 5" FontFamily="{StaticResource DisplayFontFamily}" FontSize="28" FontWeight="SemiBold" Foreground="{DynamicResource AccentPrimary}"/>
                     </StackPanel>
                     <TextBox x:Name="KpiModelSub" Style="{DynamicResource SelectableReadOnlyText}" Text="qwen4-35b-a3b:iq4xs" FontSize="11" Foreground="{DynamicResource TextSecondary}"/>
                 </StackPanel>

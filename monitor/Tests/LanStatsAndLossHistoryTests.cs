@@ -361,7 +361,7 @@ public sealed class LanStatsAndLossHistoryTests
             var baseUrl = $"http://127.0.0.1:{srv.BoundPort}";
 
             var statsJson = await http.GetStringAsync($"{baseUrl}/stats");
-            Assert.Contains("\"maxSlots\":4", statsJson);
+            Assert.Contains("\"maxSlots\":5", statsJson);
 
             var lhJson = await http.GetStringAsync($"{baseUrl}/train/loss-history");
             Assert.Contains("\"sessions\"", lhJson);

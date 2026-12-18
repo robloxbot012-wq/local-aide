@@ -651,13 +651,20 @@ function callOllamaChat(endpoint, messages, onTick, prefixHash = "") {
               for (const tc of m.tool_calls) toolCalls.push(tc);
               hasTok = true;
             }
+            if (Number(chunk?._tool_tokens || 0) > 0) {
+              hasTok = true;
+            }
             if (hasTok) {
               const now = Date.now();
               if (firstTokMs < 0) {
                 firstTokMs = now;
                 lastTickMs = now;
               }
-              tokChunks++;
+              if (Number(chunk?._tool_tokens || 0) > 0) {
+                tokChunks += Number(chunk._tool_tokens);
+              } else {
+                tokChunks++;
+              }
             }
           }
           const now = Date.now();

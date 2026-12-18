@@ -300,7 +300,10 @@ function buildLlamaPayloadFromOllamaChat(oBody, slotId) {
 }
 
 function ollamaTimingFields(timings, usage, totalNs) {
-  const promptCount = Number(timings?.prompt_n ?? usage?.prompt_tokens ?? 0);
+  const cachedPrompt = Number(timings?.cache_n ?? 0);
+  const uncachedPrompt = Number(timings?.prompt_n ?? 0);
+  const usagePrompt = Number(usage?.prompt_tokens ?? 0);
+  const promptCount = Math.max(usagePrompt, cachedPrompt + uncachedPrompt);
   const evalCount = Number(timings?.predicted_n ?? usage?.completion_tokens ?? 0);
   const promptNs = Math.round(Number(timings?.prompt_ms || 0) * 1e6);
   const evalNs = Math.round(Number(timings?.predicted_ms || 0) * 1e6);
@@ -308,6 +311,7 @@ function ollamaTimingFields(timings, usage, totalNs) {
     total_duration: Math.max(totalNs, promptNs + evalNs),
     load_duration: 0,
     prompt_eval_count: promptCount,
+    prompt_cached_count: cachedPrompt,
     prompt_eval_duration: promptNs,
     eval_count: evalCount,
     eval_duration: evalNs,
@@ -456,6 +460,7 @@ async function handleOllamaChatOrGenerate(req, res, isGenerate) {
       let lastTimings = null;
       let lastUsage = null;
       let finishReason = "stop";
+      let toolTokPending = 0;
       const accToolCalls = new Map();
 
       const flushDone = () => {
@@ -509,6 +514,7 @@ async function handleOllamaChatOrGenerate(req, res, isGenerate) {
               if (tc.function?.arguments) cur.function.arguments += tc.function.arguments;
               accToolCalls.set(idx, cur);
             }
+            toolTokPending++;
           }
           const textPiece = delta.content || "";
           const thinkPiece = delta.reasoning_content || "";
@@ -522,6 +528,15 @@ async function handleOllamaChatOrGenerate(req, res, isGenerate) {
                   done: false,
                 };
             res.write(JSON.stringify(out) + "\n");
+          } else if (!isGenerate && toolTokPending >= 4) {
+            res.write(JSON.stringify({
+              model: body.model || MODEL_TAG,
+              created_at: new Date().toISOString(),
+              message: { role: "assistant", content: "" },
+              _tool_tokens: toolTokPending,
+              done: false,
+            }) + "\n");
+            toolTokPending = 0;
           }
         }
       });
@@ -761,7 +776,7 @@ const server = http.createServer(async (req, res) => {
       maxSlots: MAX_SLOTS,
       queueDepth: waitQueue.length,
       slots: slots.map((s) => ({ id: s.id, busy: s.busy, lane: s.lane, hasPrefix: Boolean(s.lastPrefixHash) })),
-      loadMode: CFG.loadMode || "mmap",
+      loadMode: CFG.loadMode || "none",
       cacheRamMiB: Number.isFinite(Number(CFG.cacheRamMiB)) ? Number(CFG.cacheRamMiB) : 0,
     });
   }
