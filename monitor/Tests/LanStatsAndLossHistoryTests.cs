@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using LocalAideMonitor.Models;
 using LocalAideMonitor.Services;
 using Xunit;
 
@@ -495,5 +496,37 @@ public sealed class LanStatsAndLossHistoryTests
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void LossHistoryStore_DoesNotClampFitTimelineAndIgnoresGlobalPromotedCount()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "lhs-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var store = new LossHistoryStore(Path.Combine(tmp, "loss-history.json"));
+            store.IngestTrainingStatus(new TrainingStatus
+            {
+                StartedUtc = "2026-12-19T01:00:00Z",
+                State = "running",
+                ActiveVersion = "v11",
+                PromotedCount = 11,
+                LossHistory = new List<double> { 1.0, 0.9 },
+                TestingLossHistory = new List<double> { 0.95 },
+                TestingLossStepIndices = new List<int> { 1 },
+                FitTimeline = new List<FitTimelinePointModel>
+                {
+                    new FitTimelinePointModel { Round = 1, StepStart = 120, StepEnd = 150, State = "healthy" }
+                }
+            });
+            var hist = store.GetSnapshot();
+            Assert.Single(hist.Sessions);
+            Assert.False(hist.Sessions[0].Promoted);
+            var combined = LossHistoryStore.BuildCombinedSeries(hist, latestOnly: true);
+            Assert.Equal(120, combined.FitRegions[0].GlobalStartStep);
+            Assert.Equal(150, combined.FitRegions[0].GlobalEndStep);
+        }
+        finally { Directory.Delete(tmp, true); }
     }
 }

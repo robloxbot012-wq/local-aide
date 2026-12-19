@@ -173,4 +173,32 @@ public sealed class FitStatusParsingTests
         Assert.Equal("local_aide", ts.TestingLossCategories["local_aide"].Category);
         Assert.Equal(0.492, ts.TestingLossCategories["local_aide"].MacroLoss);
     }
+
+    [Fact]
+    public void ParseTrainingStatusTolerant_ParsesRejectionLoopAndAaDeltaFields()
+    {
+        string raw = @"
+        {
+          ""state"": ""paused_rejections"",
+          ""candidateVersion"": ""v16"",
+          ""consecutiveRejections"": 3,
+          ""maxConsecutiveRejections"": 3,
+          ""loopHealth"": ""paused_rejections"",
+          ""lossHistoryStartStep"": 42,
+          ""lossStepIndices"": [42, 43, 44],
+          ""diskWarnings"": [""LOW_DISK (C:\\): 29.2 GB free < 40.0 GB threshold""],
+          ""aaProbeDelta"": { ""suiteHash"": ""sha256:abc"", ""probeCount"": 88, ""liveRaw"": 40.0, ""candRaw"": 39.5, ""rawDelta"": -0.5, ""wins"": 2, ""losses"": 3, ""ties"": 83 }
+        }";
+        var ts = LanStatsServer.ParseTrainingStatusTolerant(raw);
+        Assert.Equal("paused_rejections", ts.LoopHealth);
+        Assert.Equal("v16", ts.CandidateVersion);
+        Assert.Equal(3, ts.ConsecutiveRejections);
+        Assert.Equal(42, ts.LossHistoryStartStep);
+        Assert.Equal(new[] { 42, 43, 44 }, ts.LossStepIndices);
+        Assert.Single(ts.DiskWarnings);
+        Assert.NotNull(ts.AaProbeDelta);
+        Assert.Equal(88, ts.AaProbeDelta!.ProbeCount);
+        Assert.Equal(2, ts.AaProbeDelta.Wins);
+        Assert.Equal(3, ts.AaProbeDelta.Losses);
+    }
 }

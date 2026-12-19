@@ -262,13 +262,32 @@ def is_audit_regressed(
     """Detect statistically significant regression on the sealed 128-task blind audit set."""
     if live_audit_loss is None or not _is_finite(live_audit_loss) or audit_summary.task_count <= 0:
         return False, "no_live_audit_baseline"
-    rise = audit_summary.macro_loss - float(live_audit_loss)
+    return is_audit_loss_regressed(
+        audit_summary.macro_loss, live_audit_loss, audit_summary.paired_se,
+        audit_summary.paired_z, audit_summary.paired_count, z_reject, min_regress,
+    )
+
+
+def is_audit_loss_regressed(
+    audit_loss: Optional[float],
+    live_audit_loss: Optional[float],
+    paired_se: Optional[float] = None,
+    paired_z: Optional[float] = None,
+    paired_count: Optional[int] = None,
+    z_reject: float = 1.96,
+    min_regress: float = 0.005,
+) -> Tuple[bool, str]:
+    """Scalar blind-audit regression check shared by continuous_trainer and eval_and_promote."""
+    if audit_loss is None or live_audit_loss is None or not (_is_finite(audit_loss) and _is_finite(live_audit_loss)):
+        return False, "no_live_audit_baseline"
+    rise = float(audit_loss) - float(live_audit_loss)
     if rise <= min_regress:
         return False, f"audit_ok (delta={rise:+.4f})"
-    if audit_summary.paired_z is not None and audit_summary.paired_count >= 16:
-        if audit_summary.paired_z >= z_reject:
-            return True, f"audit_regressed (delta={rise:+.4f}, paired_z={audit_summary.paired_z:+.2f} >= {z_reject:.2f})"
-        return False, f"audit_rise_not_significant (delta={rise:+.4f}, paired_z={audit_summary.paired_z:+.2f})"
+    z_val = paired_z if paired_z is not None else (rise / max(float(paired_se), 1e-5) if paired_se is not None and _is_finite(paired_se) else None)
+    if z_val is not None and (paired_count is None or int(paired_count) >= 16):
+        if float(z_val) >= z_reject:
+            return True, f"audit_regressed (delta={rise:+.4f}, paired_z={float(z_val):+.2f} >= {z_reject:.2f})"
+        return False, f"audit_rise_not_significant (delta={rise:+.4f}, paired_z={float(z_val):+.2f})"
     return True, f"audit_regressed_unpaired (delta={rise:+.4f} > {min_regress:.4f})"
 
 

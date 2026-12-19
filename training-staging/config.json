@@ -17,11 +17,46 @@
   "forbid_disk_offload": true,
   "gc_pinned_max_gb": 4,
   "gpu_saturation_profiles": [
-    { "name": "all-gpu-40L",       "offload_layers": 0, "offload_embedding": true,  "batch_size": 2, "grad_accum": 4, "max_seq_len": 1536 },
-    { "name": "all-gpu-40L-b1",    "offload_layers": 0, "offload_embedding": true,  "batch_size": 1, "grad_accum": 8, "max_seq_len": 1536 },
-    { "name": "ram-swap-38L",      "offload_layers": 2, "offload_embedding": false, "batch_size": 4, "grad_accum": 2, "max_seq_len": 1536 },
-    { "name": "ram-swap-36L",      "offload_layers": 4, "offload_embedding": false, "batch_size": 2, "grad_accum": 4, "max_seq_len": 1536 },
-    { "name": "ram-swap-32L-1024", "offload_layers": 8, "offload_embedding": true,  "batch_size": 1, "grad_accum": 8, "max_seq_len": 1024 }
+    {
+      "name": "all-gpu-40L",
+      "offload_layers": 0,
+      "offload_embedding": true,
+      "batch_size": 2,
+      "grad_accum": 4,
+      "max_seq_len": 1536
+    },
+    {
+      "name": "all-gpu-40L-b1",
+      "offload_layers": 0,
+      "offload_embedding": true,
+      "batch_size": 1,
+      "grad_accum": 8,
+      "max_seq_len": 1536
+    },
+    {
+      "name": "ram-swap-38L",
+      "offload_layers": 2,
+      "offload_embedding": false,
+      "batch_size": 4,
+      "grad_accum": 2,
+      "max_seq_len": 1536
+    },
+    {
+      "name": "ram-swap-36L",
+      "offload_layers": 4,
+      "offload_embedding": false,
+      "batch_size": 2,
+      "grad_accum": 4,
+      "max_seq_len": 1536
+    },
+    {
+      "name": "ram-swap-32L-1024",
+      "offload_layers": 8,
+      "offload_embedding": true,
+      "batch_size": 1,
+      "grad_accum": 8,
+      "max_seq_len": 1024
+    }
   ],
   "gguf_arch": "qwen4exp",
   "ollama_live_tag": "qwen4-35b-a3b:iq4xs",
@@ -67,10 +102,10 @@
   "audit_test_size": 128,
   "eval_category_weights": {
     "coding": 0.25,
-    "reasoning": 0.20,
-    "science": 0.20,
+    "reasoning": 0.2,
+    "science": 0.2,
     "general": 0.15,
-    "local_aide": 0.20
+    "local_aide": 0.2
   },
   "aa_official_baseline": 25.0,
   "prefetch_next_round": true,
@@ -100,8 +135,9 @@
   "promotion_max_improved_rounds": 5,
   "min_rounds_before_promote": 2,
   "max_worse_rounds_before_rollback": 2,
-  "keep_promoted_peft_count": 2,
+  "keep_promoted_peft_count": 1,
   "delete_base_ollama_tag": true,
+  "clean_hf_cache_on_exit": true,
   "fit_control": {
     "mode": "act",
     "window": 6,
@@ -116,7 +152,7 @@
     "overfit_test_rise": 0.015,
     "overfit_gap_margin": 0.08,
     "underfit_gap_margin": 0.06,
-    "underfit_train_floor": 0.90,
+    "underfit_train_floor": 0.9,
     "underfit_min_drop": 0.02,
     "trial_rounds": 3,
     "cooldown_rounds": 3,
@@ -124,10 +160,35 @@
     "reversal_window": 50,
     "min_conf": 0.6,
     "ladders": {
-      "lr": [5e-06, 7.5e-06, 1e-05, 1.5e-05, 2e-05, 3e-05, 4e-05],
-      "wd": [0.0, 0.01, 0.03, 0.05, 0.1],
-      "steps": [12, 16, 20, 24, 28],
-      "reuse": [0.0, 0.25, 0.5, 1.0]
+      "lr": [
+        5e-06,
+        7.5e-06,
+        1e-05,
+        1.5e-05,
+        2e-05,
+        3e-05,
+        4e-05
+      ],
+      "wd": [
+        0.0,
+        0.01,
+        0.03,
+        0.05,
+        0.1
+      ],
+      "steps": [
+        12,
+        16,
+        20,
+        24,
+        28
+      ],
+      "reuse": [
+        0.0,
+        0.25,
+        0.5,
+        1.0
+      ]
     }
   },
   "streaming_sources": [
@@ -161,7 +222,7 @@
       "config": null,
       "split": "train",
       "category": "reasoning",
-      "weight": 0.10
+      "weight": 0.1
     },
     {
       "id": "sciq",
@@ -177,7 +238,17 @@
       "config": "all",
       "split": "train",
       "category": "general",
-      "weight": 0.10
+      "weight": 0.1
     }
-  ]
+  ],
+  "max_consecutive_rejections": 3,
+  "keep_rejected_count": 0,
+  "c_drive_warn_free_gb": 40.0,
+  "eval_ollama_port": 11439,
+  "aa_probes_path": "A:\\qwen4-lora\\benchmarks\\aa_intelligence_probes.jsonl",
+  "aa_eval_seed": 42,
+  "aa_eval_timeout_sec": 120,
+  "aa_keep_alive": "5m",
+  "engine_config_path": "C:\\Users\\Jaydon\\local-aide\\engine\\engine-config.json",
+  "switch_engine_script": "C:\\Users\\Jaydon\\local-aide\\engine\\switch-engine.mjs"
 }

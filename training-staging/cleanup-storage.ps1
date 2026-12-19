@@ -1,13 +1,28 @@
 # Cleanup obsolete merged GGUFs, temp dirs, rejected adapters, and non-live Qwen4 Ollama tags
 param(
     [string]$ConfigPath = 'A:\qwen4-lora\config.json',
-    [int]$KeepPromotedPeftCount = 2
+    [int]$KeepPromotedPeftCount = 1,
+    [int]$KeepRejectedCount = -1,
+    [string]$OllamaUrl = 'http://127.0.0.1:11434',
+    [string[]]$PreserveVersions = @(),
+    [switch]$CleanDownloadedData,
+    [switch]$PruneUnpromoted
 )
 $ErrorActionPreference = 'Stop'
 
 $cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $liveTag = [string]$cfg.ollama_live_tag
 $adaptersDir = [string]$cfg.adapters_dir
+$cWarnGb = if ($cfg.c_drive_warn_free_gb) { [double]$cfg.c_drive_warn_free_gb } else { 40.0 }
+if ($KeepRejectedCount -lt 0) {
+    $KeepRejectedCount = if ($null -ne $cfg.keep_rejected_count) { [int]$cfg.keep_rejected_count } else { 0 }
+}
+try {
+    $cFreeGb = [math]::Round((Get-PSDrive -Name C -ErrorAction Stop).Free / 1GB, 1)
+    if ($cFreeGb -lt $cWarnGb) {
+        Write-Output ("DISK_WARN LOW_DISK (C:\): {0:N1} GB free < {1:N1} GB threshold (existing Ollama blobs left untouched)." -f $cFreeGb, $cWarnGb)
+    }
+} catch {}
 $freedBytes = [long]0
 
 function Remove-FileCounted([string]$Path) {
@@ -52,106 +67,105 @@ if (Test-Path -LiteralPath $adaptersDir) {
         }
     }
 
-    # Prune version folders: keep promoted versions (check promoted.ok OR active/known baseline v2,v3) up to KeepPromotedPeftCount
-    $promotedVersions = New-Object System.Collections.Generic.HashSet[string]
-    $statusPath = [string]$cfg.status_file
-    if (Test-Path -LiteralPath $statusPath) {
+    # Prune promoted versions using ONLY active-model.json + promoted.ok; never rewrite latest.txt here
+    $activeVer = ''
+    $activeModelFile = if ($cfg.active_model_file) { [string]$cfg.active_model_file } else { 'A:\qwen4-lora\state\active-model.json' }
+    if (Test-Path -LiteralPath $activeModelFile) {
         try {
-            $st = Get-Content -LiteralPath $statusPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($st.activeVersion -and ($st.activeVersion -match '^v\d+$')) {
-                [void]$promotedVersions.Add([string]$st.activeVersion)
-            }
+            $am = Get-Content -LiteralPath $activeModelFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($am.version -and ($am.version -match '^v\d+$')) { $activeVer = [string]$am.version }
         } catch {}
     }
-    $reportsDir = 'A:\qwen4-lora\reports'
-    if (Test-Path -LiteralPath $reportsDir) {
-        Get-ChildItem -LiteralPath $reportsDir -Filter 'eval-*.json' -File -ErrorAction SilentlyContinue | ForEach-Object {
-            try {
-                $r = Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($r.promoted -eq $true -and $r.version) { [void]$promotedVersions.Add([string]$r.version) }
-            } catch {}
-        }
-    }
-    # Legacy v2 & v3 fallback if promoted.ok flags haven't been stamped yet
-    foreach ($legacy in @('v2', 'v3')) {
-        if ((Test-Path -LiteralPath (Join-Path $adaptersDir $legacy)) -and ($promotedVersions.Count -eq 0)) {
-            [void]$promotedVersions.Add($legacy)
-        }
-    }
-
+    $preserveSet = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($pv in $PreserveVersions) { if ($pv) { [void]$preserveSet.Add([string]$pv) } }
     $verDirs = Get-ChildItem -LiteralPath $adaptersDir -Directory -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match '^v\d+$' } |
         Sort-Object { [int]($_.Name -replace '^v','') } -Descending
-
     $keptPromoted = New-Object System.Collections.Generic.List[string]
     foreach ($vd in $verDirs) {
         $ver = $vd.Name
-        $isPromoted = $promotedVersions.Contains($ver) -or (Test-Path -LiteralPath (Join-Path $vd.FullName 'promoted.ok'))
-        if ($isPromoted -and $keptPromoted.Count -lt $KeepPromotedPeftCount) {
+        $hasOk = Test-Path -LiteralPath (Join-Path $vd.FullName 'promoted.ok')
+        $isActive = ($ver -eq $activeVer) -and $hasOk
+        if ($preserveSet.Contains($ver)) {
+            Write-Output "Preserving forensic adapter dir: $ver"
+        } elseif ($hasOk -and ($isActive -or $keptPromoted.Count -lt $KeepPromotedPeftCount)) {
             $keptPromoted.Add($ver)
-            # Clean any leftover Modelfile or huge gguf inside kept version
             Remove-FileCounted (Join-Path $vd.FullName 'Modelfile')
             Write-Output "Keeping promoted PEFT adapter: $ver"
-        } else {
-            Write-Output "Pruning unneeded adapter dir: $ver (promoted=$isPromoted)"
+        } elseif ($hasOk) {
+            Write-Output "Pruning old promoted adapter dir: $ver"
             Remove-DirCounted $vd.FullName
+        } elseif ($PruneUnpromoted) {
+            Write-Output "Pruning unpromoted adapter dir: $ver"
+            Remove-DirCounted $vd.FullName
+        } else {
+            Write-Output "Leaving unpromoted adapter dir untouched (use -PruneUnpromoted or -PreserveVersions): $ver"
         }
     }
-
-    if ($keptPromoted.Count -gt 0) {
-        $latestVer = $keptPromoted[0]
-        [System.IO.File]::WriteAllText((Join-Path $adaptersDir 'latest.txt'), $latestVer, (New-Object System.Text.UTF8Encoding($false)))
-        $latestDir = Join-Path $adaptersDir 'latest'
-        $srcPeft = Join-Path (Join-Path $adaptersDir $latestVer) 'peft'
-        if (-not (Test-Path -LiteralPath $srcPeft)) { $srcPeft = Join-Path $adaptersDir $latestVer }
-        if (Test-Path -LiteralPath (Join-Path $srcPeft 'adapter_model.safetensors')) {
-            if (Test-Path -LiteralPath $latestDir) {
-                Remove-Item -LiteralPath $latestDir -Recurse -Force -ErrorAction SilentlyContinue
-            }
-            New-Item -ItemType Directory -Path $latestDir -Force | Out-Null
-            Get-ChildItem -LiteralPath $srcPeft -File | Where-Object { $_.Length -lt 100MB } | ForEach-Object {
-                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $latestDir $_.Name) -Force
-            }
+    $rejRoot = Join-Path $adaptersDir '_rejected'
+    if (Test-Path -LiteralPath $rejRoot) {
+        $rejDirs = Get-ChildItem -LiteralPath $rejRoot -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending
+        for ($ri = [math]::Max(0, $KeepRejectedCount); $ri -lt $rejDirs.Count; $ri++) {
+            Write-Output "Pruning old quarantined adapter: $($rejDirs[$ri].Name)"
+            Remove-DirCounted $rejDirs[$ri].FullName
         }
-    } else {
-        Remove-FileCounted (Join-Path $adaptersDir 'latest.txt')
     }
 }
 
-# 3. Clean round_tmp and leftover stage temp files
+# 3. Clean round_tmp and leftover stage temp files (+ downloaded HF caches & scratch train datasets when requested)
 Remove-DirCounted 'A:\qwen4-lora\state\round_tmp'
 New-Item -ItemType Directory -Path 'A:\qwen4-lora\state\round_tmp' -Force | Out-Null
+if ($CleanDownloadedData) {
+    $hfHome = if ($cfg.hf_home) { [string]$cfg.hf_home } else { 'A:\qwen4-lora\hf-cache' }
+    foreach ($sub in @('datasets', 'hub', 'xet')) {
+        $sp = Join-Path $hfHome $sub
+        if (Test-Path -LiteralPath $sp) {
+            Write-Output "Deleting downloaded HF cache: $sp"
+            Remove-DirCounted $sp
+        }
+    }
+    foreach ($df in @('A:\qwen4-lora\datasets\train.jsonl', 'A:\qwen4-lora\datasets\holdout.jsonl')) {
+        if (Test-Path -LiteralPath $df) {
+            Write-Output "Deleting saved training dataset: $df"
+            Remove-FileCounted $df
+        }
+    }
+}
 
-# 4. Remove all non-live qwen4 Ollama tags (-candidate, -prev, -base, etc.) only if Ollama API is reachable
+# 4. Remove non-live qwen4 Ollama tags only if native Ollama API (not llama-router) is reachable
 $removedTags = @()
 $afterTags = @()
 $ollamaUp = $false
+$baseUrl = $OllamaUrl.TrimEnd('/')
 try {
-    [void](Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2 -ErrorAction Stop)
-    $ollamaUp = $true
+    $verObj = Invoke-RestMethod -Uri "$baseUrl/api/version" -TimeoutSec 2 -ErrorAction Stop
+    $verStr = [string]$verObj.version
+    if ($verStr -and ($verStr -notmatch 'llama-router')) {
+        [void](Invoke-RestMethod -Uri "$baseUrl/api/tags" -TimeoutSec 2 -ErrorAction Stop)
+        $ollamaUp = $true
+    } elseif ($verStr -match 'llama-router') {
+        Write-Output "Skipping ollama rm: $baseUrl is llama-router ($verStr), not native Ollama."
+    }
 } catch {}
 if ($ollamaUp) {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    $ollamaList = (& ollama list 2>$null) -split "`r?`n" | Select-Object -Skip 1
-    foreach ($line in $ollamaList) {
-        if ($line -match '^(qwen4-35b-a3b:\S+)') {
-            $tag = $Matches[1]
-            if ($tag -ne $liveTag) {
-                Write-Output "Removing non-live Ollama tag: $tag"
-                & ollama rm $tag 2>$null | Out-Null
-                if ($LASTEXITCODE -eq 0) { $removedTags += $tag }
+    $prevHost = $env:OLLAMA_HOST
+    $env:OLLAMA_HOST = ($baseUrl -replace '^https?://', '')
+    try {
+        $ollamaList = (& ollama list 2>$null) -split "`r?`n" | Select-Object -Skip 1
+        foreach ($line in $ollamaList) {
+            if ($line -match '^(qwen4-35b-a3b:\S+)' -and $Matches[1] -ne $liveTag) {
+                Write-Output "Removing non-live Ollama tag: $($Matches[1])"
+                & ollama rm $Matches[1] 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { $removedTags += $Matches[1] }
             }
         }
-    }
-    $ollamaAfter = (& ollama list 2>$null) -split "`r?`n" | Select-Object -Skip 1
-    foreach ($line in $ollamaAfter) {
-        if ($line -match '^(qwen4-35b-a3b:\S+)') { $afterTags += $Matches[1] }
-    }
-    $ErrorActionPreference = $prevEap
-} else {
-    $afterTags += $liveTag
-}
+        foreach ($line in ((& ollama list 2>$null) -split "`r?`n" | Select-Object -Skip 1)) {
+            if ($line -match '^(qwen4-35b-a3b:\S+)') { $afterTags += $Matches[1] }
+        }
+    } finally { $env:OLLAMA_HOST = $prevHost; $ErrorActionPreference = $prevEap }
+} else { $afterTags += $liveTag }
 $fitOk = (Test-Path -LiteralPath $fitShard1) -and ((Get-Item -LiteralPath $fitShard1).Length -gt 10GB) -and (Test-Path -LiteralPath $fitShard2)
 
 $freedGb = [math]::Round($freedBytes / 1GB, 2)

@@ -4,7 +4,8 @@ param(
     [int]$MaxSteps = 0,
     [switch]$DryRun,
     [switch]$Continuous,
-    [int]$MaxRounds = 0
+    [int]$MaxRounds = 0,
+    [switch]$StageOnExit
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,7 +22,17 @@ $ContinuousMetricsFile = Join-Path $StateDir "continuous-metrics.json"
 $PendingPromotionFile = Join-Path $StateDir "pending-promotion.json"
 $StopFlagFile = Join-Path $StateDir "stop-requested.flag"
 $ActiveModelFile = Join-Path $StateDir "active-model.json"
+$RunLockFile = Join-Path $StateDir "run-lock.json"
 $script:LastChildExitCode = 0
+$script:LastChildErrorLine = ""
+$script:EvalOllamaProc = $null
+$script:OwnsRunLock = $false
+$script:ContinuousDisabledByRun = $false
+$EvalOllamaPort = 11439
+$EngineConfigPath = "C:\Users\Jaydon\local-aide\engine\engine-config.json"
+$SwitchEngineScript = "C:\Users\Jaydon\local-aide\engine\switch-engine.mjs"
+$MaxConsecRejections = 3
+$CWarnFreeGb = 40.0
 
 foreach ($dir in @($BaseDir, $StateDir, $LogsDir, $ReportsDir)) {
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
@@ -46,10 +57,16 @@ if (Test-Path $ConfigPath) {
         if ($cfg.ollama_live_tag)      { $OllamaLiveTag = [string]$cfg.ollama_live_tag }
         if ($cfg.ollama_base_tag)      { $OllamaBaseTag = [string]$cfg.ollama_base_tag }
         if ($cfg.ollama_candidate_tag) { $OllamaCandTag = [string]$cfg.ollama_candidate_tag }
+        if ($cfg.eval_ollama_port)     { $EvalOllamaPort = [int]$cfg.eval_ollama_port }
+        if ($cfg.engine_config_path)   { $EngineConfigPath = [string]$cfg.engine_config_path }
+        if ($cfg.switch_engine_script) { $SwitchEngineScript = [string]$cfg.switch_engine_script }
+        if ($cfg.max_consecutive_rejections) { $MaxConsecRejections = [int]$cfg.max_consecutive_rejections }
+        if ($cfg.c_drive_warn_free_gb) { $CWarnFreeGb = [double]$cfg.c_drive_warn_free_gb }
     } catch {
         Write-Output "[run-training] Warning: failed to parse config.json, using defaults: $($_.Exception.Message)"
     }
 }
+$EvalOllamaUrl = "http://127.0.0.1:$EvalOllamaPort"
 
 $StatusParent = Split-Path -Parent $StatusPath
 if ($StatusParent -and -not (Test-Path $StatusParent)) {
@@ -128,48 +145,45 @@ function Read-TrainingStatus {
     return $null
 }
 
+function Invoke-StatusWriterPatch {
+    param([string]$TargetFile, [hashtable]$Fields, [switch]$NoTimestamp)
+    $swScript = Join-Path $ScriptsDir "status_writer.py"
+    if ((Test-Path -LiteralPath $PythonExe) -and (Test-Path -LiteralPath $swScript)) {
+        $tmpPatch = Join-Path $StateDir ("patch.$PID." + [Guid]::NewGuid().ToString("N") + ".json")
+        try {
+            $patchJson = $Fields | ConvertTo-Json -Depth 12 -Compress
+            [System.IO.File]::WriteAllText($tmpPatch, $patchJson, [System.Text.UTF8Encoding]::new($false))
+            $argsList = @("-B", $swScript, "--file", $TargetFile, "--patch-json", "@$tmpPatch")
+            if ($NoTimestamp) { $argsList += "--no-timestamp" }
+            & $PythonExe @argsList | Out-Null
+            if ($LASTEXITCODE -eq 0) { return $true }
+        } finally {
+            if (Test-Path -LiteralPath $tmpPatch) { Remove-Item -LiteralPath $tmpPatch -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    return $false
+}
+
 function Update-TrainingStatus {
-    param(
-        [hashtable]$Fields = @{},
-        [switch]$IncludeLogTail
-    )
-    $existingObj = Read-TrainingStatus
-    $data = Convert-JsonObjectToOrdered $existingObj
-
-    foreach ($key in $Fields.Keys) {
-        $data[$key] = $Fields[$key]
+    param([hashtable]$Fields = @{}, [switch]$IncludeLogTail)
+    $patch = @{}
+    foreach ($key in $Fields.Keys) { $patch[$key] = $Fields[$key] }
+    if ($IncludeLogTail) { $patch["logTail"] = @($script:LogTail.ToArray()) }
+    $patch["elapsedSec"] = [math]::Round(([DateTime]::UtcNow - $RunStartDt).TotalSeconds, 1)
+    foreach ($arrKey in @("lossHistory", "lossStepIndices", "testingLossHistory", "testingLossStepIndices", "evalLossHistory", "logTail", "diskWarnings")) {
+        if ($patch.ContainsKey($arrKey) -and $null -ne $patch[$arrKey]) { $patch[$arrKey] = @($patch[$arrKey]) }
     }
-    if ($IncludeLogTail) {
-        $data["logTail"] = @($script:LogTail.ToArray())
-    }
+    if (Invoke-StatusWriterPatch -TargetFile $StatusPath -Fields $patch) { return }
+    $data = Convert-JsonObjectToOrdered (Read-TrainingStatus)
+    foreach ($key in $patch.Keys) { $data[$key] = $patch[$key] }
     $data["updatedUtc"] = [DateTime]::UtcNow.ToString("o")
-    $data["elapsedSec"] = [math]::Round(([DateTime]::UtcNow - $RunStartDt).TotalSeconds, 1)
-
-    # Ensure array fields stay arrays even if single-element
-    foreach ($arrKey in @("lossHistory", "evalLossHistory", "logTail")) {
-        if ($data.Contains($arrKey) -and $null -ne $data[$arrKey]) {
-            $data[$arrKey] = @($data[$arrKey])
-        }
-    }
-
-    $json = $data | ConvertTo-Json -Depth 6
+    $json = $data | ConvertTo-Json -Depth 12
     $tmpPath = "$StatusPath.tmp.$PID.$([DateTime]::UtcNow.Ticks)"
-    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     try {
-        [System.IO.File]::WriteAllText($tmpPath, $json, $utf8NoBom)
-        for ($attempt = 0; $attempt -lt 8; $attempt++) {
-            try {
-                Move-Item -Path $tmpPath -Destination $StatusPath -Force
-                return
-            } catch {
-                if ($attempt -eq 7) { throw }
-                Start-Sleep -Milliseconds 40
-            }
-        }
+        [System.IO.File]::WriteAllText($tmpPath, $json, [System.Text.UTF8Encoding]::new($false))
+        Move-Item -Path $tmpPath -Destination $StatusPath -Force
     } finally {
-        if (Test-Path $tmpPath) {
-            Remove-Item -Path $tmpPath -Force -ErrorAction SilentlyContinue
-        }
+        if (Test-Path $tmpPath) { Remove-Item -Path $tmpPath -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -361,6 +375,7 @@ function Invoke-ProcessClean {
     }
 
     $script:LastChildExitCode = $code
+    $script:LastChildErrorLine = $lastErr
     if (-not $IgnoreExitCode -and $code -ne 0) {
         if ($lastErr) { throw "$Tag failed (exit $code): $lastErr" }
         throw "$Tag exited with code $code"
@@ -368,6 +383,7 @@ function Invoke-ProcessClean {
 }
 
 function Test-ContinuousEnabled {
+    if ($script:ContinuousDisabledByRun) { return $false }
     if ($Continuous) { return $true }
     if (Test-Path -LiteralPath $ContinuousModeFile) {
         try {
@@ -378,16 +394,40 @@ function Test-ContinuousEnabled {
     return $false
 }
 
-function Set-ContinuousModeState([bool]$Enabled) {
+function Set-ContinuousModeState([bool]$Enabled, [string]$PauseReason = "") {
+    if (-not $Enabled) { $script:ContinuousDisabledByRun = $true }
     try {
         $obj = [ordered]@{
             continuousEnabled = $Enabled
             updatedUtc        = [DateTimeOffset]::UtcNow.ToString("o")
         }
-        $tmp = "$ContinuousModeFile.tmp"
+        if ($PauseReason) { $obj["pauseReason"] = $PauseReason }
+        $tmp = "$ContinuousModeFile.tmp.$PID"
         [System.IO.File]::WriteAllText($tmp, ($obj | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
         Move-Item -LiteralPath $tmp -Destination $ContinuousModeFile -Force
     } catch { }
+}
+
+function Get-EngineMode {
+    if (Test-Path -LiteralPath $EngineConfigPath) {
+        try {
+            $ec = Get-Content -LiteralPath $EngineConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($ec.mode) { return [string]$ec.mode }
+        } catch { }
+    }
+    return "ollama"
+}
+
+function Write-DiskWarningIfLow {
+    try {
+        $cFreeGb = [math]::Round((Get-PSDrive -Name C -ErrorAction Stop).Free / 1GB, 1)
+        if ($cFreeGb -lt $CWarnFreeGb) {
+            $w = ("LOW_DISK (C:\): {0:N1} GB free < {1:N1} GB threshold (existing Ollama blobs left untouched)." -f $cFreeGb, $CWarnFreeGb)
+            Write-Log "DISK_WARN $w"
+            return @($w)
+        }
+    } catch { }
+    return @()
 }
 
 function Invoke-PyStep {
@@ -427,19 +467,20 @@ $script:OllamaWasRunning = $false
 
 function Stop-OllamaForTraining {
     if ($DryRun) { return }
-    try {
-        [void](Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method Get -TimeoutSec 3 -ErrorAction Stop)
-        $script:OllamaWasRunning = $true
-    } catch {
-        $script:OllamaWasRunning = [bool](Get-Process -Name "ollama", "ollama app" -ErrorAction SilentlyContinue)
+    [void](Write-DiskWarningIfLow)
+    if ((Get-EngineMode) -eq "llama-server" -and (Test-Path -LiteralPath $SwitchEngineScript)) {
+        Write-Log "Draining llama-router + llama-server.exe via switch-engine.mjs --drain-for-lora..."
+        try {
+            $nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
+            if ($nodeExe) { & $nodeExe $SwitchEngineScript --drain-for-lora | ForEach-Object { Write-Log "[switch-engine] $_" } }
+        } catch { Write-Log "WARN: switch-engine drain failed: $($_.Exception.Message)" }
     }
     $ollamaCmd = Get-Command ollama -ErrorAction SilentlyContinue
-    if ($ollamaCmd -and $script:OllamaWasRunning) {
+    if ($ollamaCmd -and (Get-Process -Name "ollama" -ErrorAction SilentlyContinue)) {
         Invoke-ProcessClean -Tag "ollama" -FilePath $ollamaCmd.Source -ArgumentList @("stop", $OllamaLiveTag) -IgnoreExitCode
         Invoke-ProcessClean -Tag "ollama" -FilePath $ollamaCmd.Source -ArgumentList @("stop", $OllamaCandTag) -IgnoreExitCode
         Start-Sleep -Seconds 1
     }
-    # Pause Ollama daemon during GPU training so LAN clients (e.g. local-aide) cannot reload a 21 GB model mid-step
     foreach ($procName in @("ollama app", "ollama", "llama-server", "ollama_llama_server")) {
         $procs = Get-Process -Name $procName -ErrorAction SilentlyContinue
         if ($procs) {
@@ -448,6 +489,15 @@ function Stop-OllamaForTraining {
         }
     }
     Start-Sleep -Seconds 2
+    for ($vi = 0; $vi -lt 10; $vi++) {
+        try {
+            $nv = (& nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>$null | Select-Object -First 1).Trim()
+            if ($nv -and ([int]$nv -ge 18000)) { Write-Log "VRAM ready: ${nv} MiB free"; return }
+            Write-Log "Waiting for GPU VRAM release (${nv} MiB free < 18000 MiB)..."
+        } catch { return }
+        Start-Sleep -Seconds 2
+    }
+    throw "GPU VRAM did not clear above 18000 MiB after draining; aborting to avoid driver crash."
 }
 
 function Ensure-OllamaRunning {
@@ -510,6 +560,41 @@ function Ensure-OllamaRunning {
     return $false
 }
 
+function Stop-EvalOllama {
+    if ($null -ne $script:EvalOllamaProc) {
+        try { if (-not $script:EvalOllamaProc.HasExited) { & taskkill /F /T /PID $script:EvalOllamaProc.Id 2>$null | Out-Null } } catch { }
+        try { $script:EvalOllamaProc.Dispose() } catch { }
+        $script:EvalOllamaProc = $null
+    }
+}
+
+function Start-EvalOllama {
+    if ($DryRun) { return $true }
+    Stop-EvalOllama
+    $exe = (Get-Command ollama -ErrorAction SilentlyContinue).Source
+    if (-not $exe) { $cand = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"; if (Test-Path -LiteralPath $cand) { $exe = $cand } }
+    if (-not $exe) { throw "Eval Ollama binary not found." }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe; $psi.Arguments = "serve"; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    foreach ($scope in @("Machine", "User")) {
+        foreach ($entry in [Environment]::GetEnvironmentVariables($scope).GetEnumerator()) {
+            if ($entry.Key -like "OLLAMA*") { $psi.EnvironmentVariables[$entry.Key] = [string]$entry.Value }
+        }
+    }
+    $psi.EnvironmentVariables["OLLAMA_HOST"] = "127.0.0.1:$EvalOllamaPort"
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $script:EvalOllamaProc = $proc
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Seconds 1
+        try {
+            $ver = [string](Invoke-RestMethod -Uri "$EvalOllamaUrl/api/version" -TimeoutSec 2 -ErrorAction Stop).version
+            if ($ver -match "llama-router") { throw "Port $EvalOllamaPort returned llama-router ($ver)!" }
+            if ($ver) { Write-Log "Isolated eval Ollama ready on $EvalOllamaUrl (PID=$($proc.Id), version=$ver)"; return $true }
+        } catch { }
+    }
+    Stop-EvalOllama; throw "Timed out waiting for isolated native Ollama on $EvalOllamaUrl"
+}
+
 function Invoke-OllamaRecovery {
     if ($DryRun) { return }
     try {
@@ -539,6 +624,65 @@ function Invoke-OllamaRecovery {
         Write-Log "Ollama recovery: warmed $OllamaLiveTag (done=$($warm.done))."
     } catch {
         Write-Log "Ollama recovery warning: $($_.Exception.Message)"
+    }
+}
+
+function Invoke-EngineRecovery {
+    if ($DryRun) { return }
+    Stop-EvalOllama
+    $mode = Get-EngineMode
+    if ($mode -eq "llama-server" -and (Test-Path -LiteralPath $SwitchEngineScript)) {
+        try {
+            $nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
+            if (-not $nodeExe) { throw "node.exe not found for switch-engine recovery." }
+            Write-Log "Engine recovery: reconciling llama-server + llama-router via switch-engine.mjs --ensure..."
+            & $nodeExe $SwitchEngineScript --ensure --force | ForEach-Object { Write-Log "[switch-engine] $_" }
+            $eh = Invoke-RestMethod -Uri "http://127.0.0.1:11436/health" -TimeoutSec 5 -ErrorAction Stop
+            $rh = Invoke-RestMethod -Uri "http://127.0.0.1:11434/router/health" -TimeoutSec 5 -ErrorAction Stop
+            $rv = [string](Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/version" -TimeoutSec 5 -ErrorAction Stop).version
+            $tags = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 5 -ErrorAction Stop
+            $tagDigest = [string]($tags.models | Select-Object -First 1).digest
+            $activeDigest = ""
+            if (Test-Path -LiteralPath $ActiveModelFile) {
+                $activeDigest = ([string](Get-Content -LiteralPath $ActiveModelFile -Raw -Encoding UTF8 | ConvertFrom-Json).digest) -replace '^sha256:', ''
+            }
+            Write-Log "Engine recovery verified: engine=$($eh.status) routerOk=$($rh.ok) version=$rv tagDigestMatch=$($activeDigest -and ($tagDigest -replace '^sha256:','') -eq $activeDigest)"
+        } catch {
+            Write-Log "ERROR: Engine recovery (llama-server) failed: $($_.Exception.Message)"
+        }
+        return
+    }
+    Invoke-OllamaRecovery
+}
+
+if (Test-Path -LiteralPath $RunLockFile) {
+    try {
+        $lk = Get-Content -LiteralPath $RunLockFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $lkPid = [int]$lk.pid
+        if ($lkPid -gt 0 -and $lkPid -ne $PID) {
+            $lp = Get-Process -Id $lkPid -ErrorAction SilentlyContinue
+            if ($lp -and ((-not $lk.startUtc) -or $lp.StartTime.ToUniversalTime().ToString("o") -eq [string]$lk.startUtc)) {
+                Write-Log "Another training run owns run-lock.json (PID $lkPid). Exiting."
+                exit 0
+            }
+        }
+    } catch { }
+}
+try {
+    $myStart = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString("o")
+    $lkObj = [ordered]@{ pid = $PID; startUtc = $myStart; startedUtc = $StartedUtc }
+    [System.IO.File]::WriteAllText("$RunLockFile.tmp.$PID", ($lkObj | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath "$RunLockFile.tmp.$PID" -Destination $RunLockFile -Force
+    $script:OwnsRunLock = $true
+} catch { }
+
+function Release-RunLock {
+    if ($script:OwnsRunLock -and (Test-Path -LiteralPath $RunLockFile)) {
+        try {
+            $lk = Get-Content -LiteralPath $RunLockFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ([int]$lk.pid -eq $PID) { Remove-Item -LiteralPath $RunLockFile -Force -ErrorAction SilentlyContinue }
+        } catch { }
+        $script:OwnsRunLock = $false
     }
 }
 
@@ -603,27 +747,22 @@ function Update-ContinuousMetricsAfterEval([bool]$Promoted, $NewTestingLoss, [in
     if (-not (Test-Path -LiteralPath $ContinuousMetricsFile)) { return }
     try {
         $cm = Get-Content -LiteralPath $ContinuousMetricsFile -Raw -Encoding UTF8 | ConvertFrom-Json
-        $ht = Convert-JsonObjectToOrdered $cm
-        $ht["improvedSincePromote"] = 0
+        $patch = @{ improvedSincePromote = 0; worseStreak = 0 }
         if ($Promoted) {
             if ($null -ne $NewTestingLoss) {
-                $ht["liveTestingLoss"] = [double]$NewTestingLoss
-                $ht["bestTestingLoss"] = [double]$NewTestingLoss
+                $patch["liveTestingLoss"] = [double]$NewTestingLoss
+                $patch["bestTestingLoss"] = [double]$NewTestingLoss
             }
-            $ht["worseStreak"] = 0
-            $ht["promotedCount"] = ([int]$ht["promotedCount"]) + $DeltaPromoted
+            $patch["fit"] = $null
+            $patch["consecutiveRejections"] = 0
+            $patch["promotedCount"] = ([int]$cm.promotedCount) + $DeltaPromoted
         } else {
-            if ($null -ne $ht["liveTestingLoss"]) {
-                $ht["bestTestingLoss"] = [double]$ht["liveTestingLoss"]
-            }
-            if ($null -ne $ht["liveTaskLosses"]) {
-                $ht["bestTaskLosses"] = $ht["liveTaskLosses"]
-            }
-            $ht["worseStreak"] = 0
+            if ($null -ne $cm.liveTestingLoss) { $patch["bestTestingLoss"] = [double]$cm.liveTestingLoss }
+            if ($null -ne $cm.liveTaskLosses) { $patch["bestTaskLosses"] = $cm.liveTaskLosses }
+            # Preserve FitController window across rejections; mark reload so trainer skips jump penalty cleanly
+            $patch["pendingReloadRestored"] = $true
         }
-        $tmp = "$ContinuousMetricsFile.tmp"
-        [System.IO.File]::WriteAllText($tmp, ($ht | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
-        Move-Item -LiteralPath $tmp -Destination $ContinuousMetricsFile -Force
+        [void](Invoke-StatusWriterPatch -TargetFile $ContinuousMetricsFile -Fields $patch -NoTimestamp)
     } catch { }
 }
 
@@ -661,6 +800,7 @@ if ($IsContinuousMode -and -not $DryRun) {
             $currentStage = "train_lora"
             $pyArgs = @((Join-Path $ScriptsDir "continuous_trainer.py"), "--config", $ConfigPath, "--profile-index", "$continuousProfileIdx")
             if ($MaxRounds -gt 0) { $pyArgs += @("--max-rounds", "$MaxRounds") }
+            if ($StageOnExit) { $pyArgs += "--stage-on-exit" }
 
             $pyEnv = @{
                 "HF_HOME"                         = $HfHome
@@ -698,44 +838,39 @@ if ($IsContinuousMode -and -not $DryRun) {
                     stageTotal  = 5
                     stageDetail = "Exporting $candVer (rsLoRA + shared_expert), creating Ollama candidate & freeing merged GGUF..."
                 } -IncludeLogTail
-                [void](Ensure-OllamaRunning)
-                Invoke-PyStep "export_adapter" @((Join-Path $ScriptsDir "export_adapter.py"), "--config", $ConfigPath, "--version", $candVer)
-
-                $currentStage = "eval_and_promote"
-                Update-TrainingStatus -Fields @{
-                    state       = "evaluating"
-                    stage       = "eval_and_promote"
-                    stageIndex  = 5
-                    stageTotal  = 5
-                    stageDetail = "Evaluating $candVer on 10 probes + AA Intelligence Index..."
-                } -IncludeLogTail
-                $evalArgs = @(
-                    (Join-Path $ScriptsDir "eval_and_promote.py"),
-                    "--config", $ConfigPath,
-                    "--version", $candVer,
-                    "--live-tag", $OllamaLiveTag,
-                    "--base-tag", $OllamaBaseTag,
-                    "--candidate-tag", $OllamaCandTag,
-                    "--pending-promotion", $PendingPromotionFile
-                )
-                if ($null -ne $candTestLoss) { $evalArgs += @("--testing-loss", "$candTestLoss") }
-                if ($null -ne $pend.auditLoss) { $evalArgs += @("--audit-loss", "$($pend.auditLoss)") }
-                if ($null -ne $pend.liveAuditLoss) { $evalArgs += @("--live-audit-loss", "$($pend.liveAuditLoss)") }
-                if ($null -ne $pend.auditPairedSe) { $evalArgs += @("--audit-paired-se", "$($pend.auditPairedSe)") }
-                if ($null -ne $pend.auditPairedZ) { $evalArgs += @("--audit-paired-z", "$($pend.auditPairedZ)") }
-                Invoke-PyStep "eval_and_promote" $evalArgs
+                [void](Start-EvalOllama)
+                try {
+                    Invoke-PyStep "export_adapter" @((Join-Path $ScriptsDir "export_adapter.py"), "--config", $ConfigPath, "--version", $candVer, "--candidate-tag", $OllamaCandTag, "--ollama-url", $EvalOllamaUrl)
+                    $currentStage = "eval_and_promote"
+                    Update-TrainingStatus -Fields @{
+                        state = "evaluating"; stage = "eval_and_promote"; stageIndex = 5; stageTotal = 5
+                        stageDetail = "Evaluating $candVer on 10 probes + 88 AA probes (isolated :$EvalOllamaPort)..."
+                    } -IncludeLogTail
+                    $evalArgs = @(
+                        (Join-Path $ScriptsDir "eval_and_promote.py"), "--config", $ConfigPath, "--version", $candVer,
+                        "--live-tag", $OllamaLiveTag, "--base-tag", $OllamaBaseTag, "--candidate-tag", $OllamaCandTag,
+                        "--ollama-url", $EvalOllamaUrl, "--pending-promotion", $PendingPromotionFile
+                    )
+                    if ($null -ne $candTestLoss) { $evalArgs += @("--testing-loss", "$candTestLoss") }
+                    if ($null -ne $pend.auditLoss) { $evalArgs += @("--audit-loss", "$($pend.auditLoss)") }
+                    if ($null -ne $pend.liveAuditLoss) { $evalArgs += @("--live-audit-loss", "$($pend.liveAuditLoss)") }
+                    if ($null -ne $pend.auditPairedSe) { $evalArgs += @("--audit-paired-se", "$($pend.auditPairedSe)") }
+                    if ($null -ne $pend.auditPairedZ) { $evalArgs += @("--audit-paired-z", "$($pend.auditPairedZ)") }
+                    Invoke-PyStep "eval_and_promote" $evalArgs
+                } finally { Stop-EvalOllama }
 
                 Remove-Item -LiteralPath $PendingPromotionFile -Force -ErrorAction SilentlyContinue
 
                 $wasPromoted = $false
                 $latestRep = Join-Path $ReportsDir "latest.json"
+                $consecRej = 0
                 if (Test-Path -LiteralPath $latestRep) {
                     try {
                         $rep = Get-Content -LiteralPath $latestRep -Raw -Encoding UTF8 | ConvertFrom-Json
                         $wasPromoted = ($rep.promoted -eq $true)
+                        if ($null -ne $rep.consecutive_rejections) { $consecRej = [int]$rep.consecutive_rejections }
                         if ($wasPromoted) {
-                            $activeVersion = $candVer
-                            $finalState = "promoted"
+                            $activeVersion = $candVer; $finalState = "promoted"
                             $finalMsg = "Promoted $candVer (overwrote $OllamaLiveTag & synced local-aide)"
                         } else {
                             $finalMsg = "Kept $activeVersion ($($rep.decision))"
@@ -743,12 +878,22 @@ if ($IsContinuousMode -and -not $DryRun) {
                     } catch { }
                 }
                 Update-ContinuousMetricsAfterEval -Promoted $wasPromoted -NewTestingLoss $candTestLoss -DeltaPromoted $(if ($wasPromoted) { 1 } else { 0 })
-
+                if (-not $wasPromoted -and $consecRej -ge $MaxConsecRejections) {
+                    Set-ContinuousModeState $false "max_consecutive_rejections"
+                    $finalState = "paused_rejections"
+                    $finalMsg = "Paused after $consecRej consecutive rejections (active=$activeVersion)"
+                    Update-TrainingStatus -Fields @{ loopHealth = "paused_rejections"; consecutiveRejections = $consecRej } -IncludeLogTail
+                    break
+                }
                 if ($rc -eq 43 -or (Test-Path -LiteralPath $StopFlagFile) -or -not (Test-ContinuousEnabled)) {
                     if (-not $wasPromoted) { $finalState = "done" }
                     break
                 }
-                if ($MaxRounds -gt 0) { break }
+                if ($MaxRounds -gt 0) {
+                    Set-ContinuousModeState $false "max_rounds_complete"
+                    if (-not $wasPromoted) { $finalState = "done" }
+                    break
+                }
                 continue
             }
 
@@ -769,6 +914,7 @@ if ($IsContinuousMode -and -not $DryRun) {
             }
 
             if ($rc -eq 0) {
+                if ($MaxRounds -gt 0) { Set-ContinuousModeState $false "max_rounds_complete" }
                 $finalState = "stopped"
                 $finalMsg = "Stopped cleanly"
                 break
@@ -836,7 +982,15 @@ if ($IsContinuousMode -and -not $DryRun) {
                 childPid          = 0
             } -IncludeLogTail
         }
-        Invoke-OllamaRecovery
+        Invoke-EngineRecovery
+        $cleanupScript = Join-Path $BaseDir "cleanup-storage.ps1"
+        if (-not $DryRun -and (Test-Path -LiteralPath $cleanupScript)) {
+            try {
+                Write-Log "Running post-training storage cleanup (downloaded data + superseded adapters)..."
+                & $cleanupScript -ConfigPath $ConfigPath -KeepPromotedPeftCount 1 -KeepRejectedCount 0 -CleanDownloadedData -PruneUnpromoted | ForEach-Object { Write-Log "[cleanup] $_" }
+            } catch { Write-Log "WARN: post-training cleanup note: $($_.Exception.Message)" }
+        }
+        Release-RunLock
     }
     exit $exitCode
 }
@@ -956,40 +1110,32 @@ try {
     $mid = Read-TrainingStatus
     if ($mid -and $mid.activeVersion) { $activeVersion = [string]$mid.activeVersion }
 
-    # Stage 4: Export adapter (restart Ollama daemon first so `ollama create` succeeds)
+    # Stage 4: Export adapter (start isolated eval Ollama so `ollama create` never hits llama-router)
     $currentStage = "export_adapter"
-    [void](Ensure-OllamaRunning)
-    Update-TrainingStatus -Fields @{
-        state       = "running"
-        stage       = $currentStage
-        stageIndex  = 4
-        stageTotal  = 5
-        stageDetail = "Exporting PEFT adapter to GGUF and merging shard 1..."
-        progressPct = 0
-    } -IncludeLogTail
-    $exportArgs = @((Join-Path $ScriptsDir "export_adapter.py"), "--config", $ConfigPath)
-    if ($DryRun) { $exportArgs += "--dry-run" }
-    Invoke-PyStep "export_adapter" $exportArgs
-
-    # Stage 5: Evaluate & Promote
-    $finalState = "idle"
-    $finalMsg   = "Dry run completed successfully"
-    if (-not $DryRun) {
-        $currentStage = "eval_and_promote"
+    if (-not $DryRun) { [void](Start-EvalOllama) }
+    try {
         Update-TrainingStatus -Fields @{
-            state       = "evaluating"
-            stage       = $currentStage
-            stageIndex  = 5
-            stageTotal  = 5
-            stageDetail = "Evaluating live vs candidate on probes..."
-            progressPct = 0
+            state = "running"; stage = $currentStage; stageIndex = 4; stageTotal = 5
+            stageDetail = "Exporting PEFT adapter to GGUF and merging shard 1..."; progressPct = 0
         } -IncludeLogTail
-        Invoke-PyStep "eval_and_promote" @(
-            (Join-Path $ScriptsDir "eval_and_promote.py"),
-            "--live-tag", $OllamaLiveTag,
-            "--base-tag", $OllamaBaseTag,
-            "--candidate-tag", $OllamaCandTag
-        )
+        $exportArgs = @((Join-Path $ScriptsDir "export_adapter.py"), "--config", $ConfigPath, "--candidate-tag", $OllamaCandTag, "--ollama-url", $EvalOllamaUrl)
+        if ($DryRun) { $exportArgs += "--dry-run" }
+        Invoke-PyStep "export_adapter" $exportArgs
+
+        # Stage 5: Evaluate & Promote
+        $finalState = "idle"
+        $finalMsg   = "Dry run completed successfully"
+        if (-not $DryRun) {
+            $currentStage = "eval_and_promote"
+            Update-TrainingStatus -Fields @{
+                state = "evaluating"; stage = $currentStage; stageIndex = 5; stageTotal = 5
+                stageDetail = "Evaluating live vs candidate on probes (isolated :$EvalOllamaPort)..."; progressPct = 0
+            } -IncludeLogTail
+            Invoke-PyStep "eval_and_promote" @(
+                (Join-Path $ScriptsDir "eval_and_promote.py"), "--config", $ConfigPath,
+                "--live-tag", $OllamaLiveTag, "--base-tag", $OllamaBaseTag,
+                "--candidate-tag", $OllamaCandTag, "--ollama-url", $EvalOllamaUrl
+            )
 
         $latestRep = Join-Path $ReportsDir "latest.json"
         if (Test-Path $latestRep) {
@@ -1027,6 +1173,9 @@ try {
                 $finalMsg = "Evaluation finished (report parse note: $($_.Exception.Message))"
             }
         }
+        }
+    } finally {
+        Stop-EvalOllama
     }
 
     Update-TrainingStatus -Fields @{
@@ -1076,5 +1225,6 @@ try {
             childPid      = 0
         } -IncludeLogTail
     }
-    Invoke-OllamaRecovery
+    Invoke-EngineRecovery
+    Release-RunLock
 }

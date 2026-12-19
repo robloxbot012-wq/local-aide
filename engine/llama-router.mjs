@@ -158,23 +158,29 @@ function getQuietOrTrainingLock() {
 }
 
 function readActiveModelInfo() {
-  const fallback = {
-    model: MODEL_TAG,
-    digest: "3d2a589b67bcec8216fc953b62f96eb44194e25aa7a4aa70a95157d18bc3a36f",
-    version: "active",
-    sizeBytes: 21474836480,
-  };
+  const manifestPath = join(__dirname, "active-shards.manifest.json");
+  try {
+    if (existsSync(manifestPath)) {
+      const m = JSON.parse(readFileSync(manifestPath, "utf8"));
+      const digest = String(m.digest || "").replace(/^sha256:/, "").trim();
+      if (digest) {
+        const sizeBytes = Number(m.totalBytes || 0) || 21474836480;
+        return { model: m.model || MODEL_TAG, digest, version: m.version || "active", sizeBytes };
+      }
+    }
+  } catch {}
   for (const p of [CFG.activeModelFile, "C:\\Users\\Jaydon\\local-aide\\state\\active-model.json"]) {
     try {
       if (!p || !existsSync(p)) continue;
       const j = JSON.parse(readFileSync(p, "utf8"));
-      const digest = String(j.digest || fallback.digest).replace(/^sha256:/, "");
+      const digest = String(j.digest || "").replace(/^sha256:/, "").trim();
+      if (!digest) continue;
       const blob = join(CFG.ollamaBlobsDir || "C:\\Users\\Jaydon\\.ollama\\models\\blobs", `sha256-${digest}`);
-      const sizeBytes = existsSync(blob) ? statSync(blob).size : fallback.sizeBytes;
+      const sizeBytes = existsSync(blob) ? statSync(blob).size : 21474836480;
       return { model: j.model || MODEL_TAG, digest, version: j.version || "active", sizeBytes };
     } catch {}
   }
-  return fallback;
+  return { model: MODEL_TAG, digest: "", version: "unknown", sizeBytes: 0 };
 }
 
 function computePrefixHash(req, messages) {
@@ -274,10 +280,19 @@ function buildLlamaPayloadFromOllamaChat(oBody, slotId) {
     cache_prompt: true,
     id_slot: slotId,
   };
-  if (typeof opts.temperature === "number") payload.temperature = opts.temperature;
+  if (typeof opts.temperature === "number") {
+    payload.temperature = opts.temperature;
+    if (opts.temperature === 0) {
+      payload.top_p = typeof opts.top_p === "number" ? opts.top_p : 1.0;
+      payload.top_k = typeof opts.top_k === "number" ? opts.top_k : 0;
+      payload.repeat_penalty = typeof opts.repeat_penalty === "number" ? opts.repeat_penalty : 1.0;
+      payload.min_p = typeof opts.min_p === "number" ? opts.min_p : 0.0;
+    }
+  }
   if (typeof opts.top_p === "number") payload.top_p = opts.top_p;
   if (typeof opts.top_k === "number") payload.top_k = opts.top_k;
   if (typeof opts.repeat_penalty === "number") payload.repeat_penalty = opts.repeat_penalty;
+  if (typeof opts.min_p === "number") payload.min_p = opts.min_p;
   if (typeof opts.seed === "number") payload.seed = opts.seed;
   if (typeof opts.num_predict === "number" && opts.num_predict > 0) {
     payload.max_tokens = Math.min(opts.num_predict, SLOT_CTX_CAP);
@@ -765,6 +780,22 @@ const server = http.createServer(async (req, res) => {
   }
   if (pathname === "/v1/chat/completions" && req.method === "POST") {
     return handleOpenAIChat(req, res);
+  }
+  if (pathname === "/router/health" && req.method === "GET") {
+    try {
+      const health = await fetchEngineJson("/health", 2500);
+      const ok = health?.status === "ok";
+      const info = readActiveModelInfo();
+      return sendJson(res, ok ? 200 : 503, {
+        ok,
+        engine: "llama-server",
+        upstream: `${ENGINE_HOST}:${ENGINE_PORT}`,
+        digest: info.digest,
+        version: info.version,
+      });
+    } catch (err) {
+      return sendJson(res, 503, { ok: false, engine: "llama-server", error: String(err?.message || err) });
+    }
   }
   if (pathname === "/router/status" && req.method === "GET") {
     const lock = getQuietOrTrainingLock();

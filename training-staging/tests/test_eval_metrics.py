@@ -97,6 +97,25 @@ class EvalMetricsTests(unittest.TestCase):
         self.assertAlmostEqual(d2, 0.08, places=4)
         self.assertAlmostEqual(ema2, 0.4 * 0.08 + 0.6 * 0.03, places=4)
 
+    def test_aa_promotion_gate_strict_non_regression(self) -> None:
+        import eval_and_promote as ep
+
+        # Exact unrounded non-regression passes
+        ok, _ = ep.evaluate_aa_promotion_gate(32.5, 32.5, 100.0, 100.0)
+        self.assertTrue(ok)
+        ok_up, _ = ep.evaluate_aa_promotion_gate(32.51, 32.5, 100.0, 100.0)
+        self.assertTrue(ok_up)
+
+        # Any AA regression is ALWAYS rejected (no wobble or blind-audit bypass)
+        ok_small, reason = ep.evaluate_aa_promotion_gate(
+            32.0, 32.5, 100.0, 100.0, audit_loss=0.6327, live_audit_loss=0.6636, audit_paired_z=-3.2
+        )
+        self.assertFalse(ok_small, reason)
+        self.assertIn("aa_regressed", reason)
+
+        ok_tiny, _ = ep.evaluate_aa_promotion_gate(32.499, 32.5, 100.0, 100.0)
+        self.assertFalse(ok_tiny)
+
 
 if __name__ == "__main__":
     unittest.main()

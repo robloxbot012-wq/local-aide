@@ -45,6 +45,22 @@ def _training_dir() -> Path:
     return Path(os.environ.get("LOCAL_AIDE_TRAINING_DIR") or r"A:\qwen4-lora")
 
 
+def compute_lora_scale(lora_alpha: float, lora_r: int, use_rslora: bool) -> float:
+    r = max(int(lora_r), 1)
+    return float(lora_alpha) / (math.sqrt(r) if use_rslora else float(r))
+
+
+def assert_not_llama_router(ollama_url: str) -> str:
+    import urllib.request
+    url = ollama_url.rstrip("/") + "/api/version"
+    with urllib.request.urlopen(url, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8-sig"))
+    ver = str(data.get("version") or "")
+    if ver.endswith("-llama-router"):
+        raise RuntimeError(f"Refusing Ollama export against llama-router ({url} returned {ver!r}).")
+    return ver
+
+
 TRAINING_DIR = _training_dir()
 DEFAULT_CONFIG_PATH = TRAINING_DIR / "config.json"
 STATUS_FILE = TRAINING_DIR / "state" / "training-status.json"
@@ -76,7 +92,7 @@ def log(msg: str) -> None:
 def load_config(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise FileNotFoundError(f"Config not found: {path}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def resolve_version(adapters_dir: Path, explicit: str | None) -> str | None:
@@ -84,14 +100,14 @@ def resolve_version(adapters_dir: Path, explicit: str | None) -> str | None:
         return explicit
     pointer = adapters_dir / "latest.txt"
     if pointer.is_file():
-        ver = pointer.read_text(encoding="utf-8").strip()
-        if ver and (adapters_dir / ver).is_dir():
+        ver = pointer.read_text(encoding="utf-8-sig").strip()
+        if ver and (adapters_dir / ver / "promoted.ok").is_file():
             return ver
     if not adapters_dir.is_dir():
         return None
     versions: list[tuple[int, str]] = []
     for entry in adapters_dir.iterdir():
-        if entry.is_dir():
+        if entry.is_dir() and (entry / "promoted.ok").is_file():
             m = re.fullmatch(r"v(\d+)", entry.name)
             if m:
                 versions.append((int(m.group(1)), entry.name))
@@ -134,10 +150,10 @@ def parse_peft_layer_key(key: str) -> tuple[str, str, str] | None:
     return idx_s, mod_path, which
 
 
-def convert_peft_to_gguf(peft_dir: Path, out_gguf: Path, arch: str) -> tuple[int, float, int]:
+def convert_peft_to_gguf(peft_dir: Path, out_gguf: Path, arch: str) -> tuple[int, float, int, bool]:
     """Convert PEFT safetensors adapter to GGUF LoRA adapter.
 
-    Returns (pair_count, lora_alpha, lora_r).
+    Returns (pair_count, lora_alpha, lora_r, use_rslora).
     """
     from gguf import GGMLQuantizationType, GGUFWriter
     from safetensors.torch import load_file
@@ -149,9 +165,10 @@ def convert_peft_to_gguf(peft_dir: Path, out_gguf: Path, arch: str) -> tuple[int
     if not cfg_path.is_file():
         raise FileNotFoundError(f"Missing PEFT config: {cfg_path}")
 
-    adapter_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    adapter_cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
     lora_r = int(adapter_cfg.get("r", 16))
     lora_alpha = float(adapter_cfg.get("lora_alpha", 32.0))
+    use_rslora = bool(adapter_cfg.get("use_rslora", False))
     tensors = load_file(str(st_path))
 
     pairs: dict[str, dict[str, Any]] = {}
@@ -161,6 +178,8 @@ def convert_peft_to_gguf(peft_dir: Path, out_gguf: Path, arch: str) -> tuple[int
     for key, val in tensors.items():
         parsed = parse_peft_layer_key(key)
         if parsed is None:
+            if "lora_" in key and "mtp" not in key.lower():
+                unmatched_keys.append(key)
             continue
         idx_s, mod_path, which = parsed
         gg = HF_TO_GGUF_MAP.get(mod_path)
@@ -177,7 +196,9 @@ def convert_peft_to_gguf(peft_dir: Path, out_gguf: Path, arch: str) -> tuple[int
         
     log(f"Matched {len(matched_keys)} PEFT tensors, unmatched {len(unmatched_keys)}")
     if unmatched_keys:
-        log(f"Unmatched keys (first 5): {unmatched_keys[:5]}")
+        raise RuntimeError(
+            f"Found {len(unmatched_keys)} unmapped PEFT keys (sample: {unmatched_keys[:5]}); refusing partial merge."
+        )
 
     out_gguf.parent.mkdir(parents=True, exist_ok=True)
     writer = GGUFWriter(str(out_gguf), arch)
@@ -187,8 +208,10 @@ def convert_peft_to_gguf(peft_dir: Path, out_gguf: Path, arch: str) -> tuple[int
     writer.add_name(out_gguf.stem)
 
     written = 0
+    unpaired: list[str] = []
     for base_name, ab in sorted(pairs.items()):
         if "A" not in ab or "B" not in ab:
+            unpaired.append(base_name)
             continue
         a = ab["A"].float()  # [r, in]
         b = ab["B"].float()  # [out, r]
@@ -197,14 +220,16 @@ def convert_peft_to_gguf(peft_dir: Path, out_gguf: Path, arch: str) -> tuple[int
         writer.add_tensor(base_name + ".lora_a", lora_a, raw_dtype=GGMLQuantizationType.F32)
         writer.add_tensor(base_name + ".lora_b", lora_b, raw_dtype=GGMLQuantizationType.F32)
         written += 1
+    if unpaired:
+        raise RuntimeError(f"Found {len(unpaired)} unpaired LoRA tensors (sample: {unpaired[:5]}); refusing partial export.")
 
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.write_tensors_to_file(progress=False)
     writer.close()
 
-    log(f"Wrote GGUF LoRA adapter: {out_gguf} (arch={arch}, pairs={written}, r={lora_r}, alpha={lora_alpha})")
-    return written, lora_alpha, lora_r
+    log(f"Wrote GGUF LoRA adapter: {out_gguf} (arch={arch}, pairs={written}, r={lora_r}, alpha={lora_alpha}, rslora={use_rslora})")
+    return written, lora_alpha, lora_r, use_rslora
 
 
 def merge_lora_into_gguf(
@@ -242,6 +267,8 @@ def merge_lora_into_gguf(
 
     if not deltas:
         raise RuntimeError(f"No LoRA pairs found in {lora_gguf}")
+    if pending_a or pending_b:
+        raise RuntimeError(f"Unpaired LoRA tensors in {lora_gguf}: A={len(pending_a)}, B={len(pending_b)}")
 
     arch = str(base.fields["general.architecture"].contents())
     out_gguf.parent.mkdir(parents=True, exist_ok=True)
@@ -341,6 +368,8 @@ def merge_lora_into_gguf(
 
     if merged == 0:
         raise RuntimeError(f"Zero tensors matched between {lora_gguf} and {base_shard}")
+    if merged < len(deltas):
+        raise RuntimeError(f"Partial GGUF merge: merged {merged}/{len(deltas)} LoRA tensors into {base_shard}")
 
     if status_writer:
         status_writer.update_status(
@@ -412,12 +441,25 @@ def create_ollama_via_adapter(
     return proc.returncode == 0, combined
 
 
+def _ollama_env_for_url(ollama_url: str | None) -> dict[str, str]:
+    env = dict(os.environ)
+    if ollama_url:
+        host = ollama_url.strip().rstrip("/")
+        for prefix in ("http://", "https://"):
+            if host.lower().startswith(prefix):
+                host = host[len(prefix):]
+        if host:
+            env["OLLAMA_HOST"] = host
+    return env
+
+
 def create_ollama_via_merge(
     merged_shard1: Path,
     extra_shards: list[Path],
     candidate_tag: str,
     modelfile_path: Path,
     params: dict[str, Any],
+    ollama_url: str | None = None,
 ) -> None:
     lines = [f"FROM {merged_shard1.as_posix()}"]
     for shard in extra_shards:
@@ -426,9 +468,11 @@ def create_ollama_via_merge(
     modelfile_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     exe = shutil.which("ollama") or "ollama"
+    cli_env = _ollama_env_for_url(ollama_url)
     try:
         subprocess.run(
             [exe, "rm", candidate_tag],
+            env=cli_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -440,15 +484,18 @@ def create_ollama_via_merge(
     models_root = Path(os.environ.get("OLLAMA_MODELS", str(Path.home() / ".ollama" / "models")))
     check_path = models_root if models_root.exists() else Path.home()
     free_gb = shutil.disk_usage(str(check_path)).free / (1024**3)
+    if free_gb < 40.0:
+        log(f"WARNING: LOW_DISK ({check_path.drive or check_path}): {free_gb:.1f} GiB free < 40.0 GiB (existing Ollama blobs left untouched).")
     need_gb = (merged_shard1.stat().st_size / (1024**3)) + 1.5
     if free_gb < need_gb:
         raise RuntimeError(
             f"Insufficient free space on {check_path.drive or check_path} for ollama create: "
             f"{free_gb:.1f} GiB free, need ~{need_gb:.1f} GiB."
         )
-    log(f"Running: {exe} create {candidate_tag} -f {modelfile_path}")
+    log(f"Running: {exe} create {candidate_tag} -f {modelfile_path} (OLLAMA_HOST={cli_env.get('OLLAMA_HOST', 'default')})")
     proc = subprocess.run(
         [exe, "create", candidate_tag, "-f", str(modelfile_path)],
+        env=cli_env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -524,6 +571,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ollama export strategy (default: config export_mode, i.e. merge for Ollama 0.40.22)",
     )
     p.add_argument("--skip-ollama", action="store_true", help="Only write adapter.gguf without calling ollama create")
+    p.add_argument("--candidate-tag", default=None, help="Override Ollama candidate tag (e.g. diagnostic tag)")
+    p.add_argument("--ollama-url", default=None, help="Ollama API URL to verify is not llama-router")
     p.add_argument("--dry-run", action="store_true", help="Validate config, shards, and Ollama without exporting")
     return p
 
@@ -547,18 +596,31 @@ def main(argv: list[str] | None = None) -> int:
     arch = str(cfg.get("gguf_arch", "qwen4exp"))
     live_tag = str(cfg.get("ollama_live_tag", "qwen4-35b-a3b:iq4xs"))
     base_tag = str(cfg.get("ollama_base_tag", "qwen4-35b-a3b:iq4xs-base"))
-    candidate_tag = str(cfg.get("ollama_candidate_tag", "qwen4-35b-a3b:iq4xs-candidate"))
+    candidate_tag = str(args.candidate_tag or cfg.get("ollama_candidate_tag", "qwen4-35b-a3b:iq4xs-candidate"))
     params = dict(cfg.get("ollama_parameters", {"num_ctx": 262144, "temperature": 0, "num_gpu": 99}))
 
     if candidate_tag.strip() == live_tag.strip():
         raise SystemExit(f"Refusing to overwrite live Ollama tag {live_tag}")
 
-    pairs, lora_alpha, lora_r = convert_peft_to_gguf(peft_dir, adapter_gguf, arch)
-    scale = lora_alpha / math.sqrt(max(lora_r, 1))
+    conv = convert_peft_to_gguf(peft_dir, adapter_gguf, arch)
+    if len(conv) == 4:
+        pairs, lora_alpha, lora_r, use_rslora = conv
+    else:
+        pairs, lora_alpha, lora_r = conv  # type: ignore[misc]
+        use_rslora = bool(cfg.get("use_rslora", True))
+    scale = compute_lora_scale(lora_alpha, lora_r, use_rslora)
+    log(f"Resolved LoRA merge scale={scale:.6f} (r={lora_r}, alpha={lora_alpha}, use_rslora={use_rslora})")
 
     if args.skip_ollama:
         log(f"--skip-ollama set; stopping after writing {adapter_gguf} ({pairs} pairs)")
         return 0
+
+    ollama_url = args.ollama_url or (f"http://{os.environ['OLLAMA_HOST']}" if os.environ.get("OLLAMA_HOST") else "")
+    if ollama_url:
+        if not ollama_url.startswith("http"):
+            ollama_url = f"http://{ollama_url}"
+        ver = assert_not_llama_router(ollama_url)
+        log(f"Verified native Ollama endpoint {ollama_url} (version={ver})")
 
     if mode in ("adapter", "auto"):
         ok, output = create_ollama_via_adapter(
@@ -593,6 +655,7 @@ def main(argv: list[str] | None = None) -> int:
             candidate_tag=candidate_tag,
             modelfile_path=version_dir / "Modelfile",
             params=params,
+            ollama_url=ollama_url,
         )
     finally:
         merged_shard1.unlink(missing_ok=True)

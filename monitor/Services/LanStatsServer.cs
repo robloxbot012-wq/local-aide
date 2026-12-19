@@ -87,21 +87,25 @@ public sealed class LanStatsServer : IDisposable
         }
     }
 
-    private static bool ReadContinuousModeEnabled()
+    private static (bool Enabled, string PauseReason) ReadContinuousModeState()
     {
         try
         {
-            if (!File.Exists(ContinuousModePath)) return false;
+            if (!File.Exists(ContinuousModePath)) return (false, "");
             using var doc = JsonDocument.Parse(File.ReadAllText(ContinuousModePath, Encoding.UTF8));
-            if (doc.RootElement.TryGetProperty("continuousEnabled", out var ce)
-                && (ce.ValueKind == JsonValueKind.True || ce.ValueKind == JsonValueKind.False))
-            {
-                return ce.GetBoolean();
-            }
+            bool enabled = doc.RootElement.TryGetProperty("continuousEnabled", out var ce)
+                && (ce.ValueKind == JsonValueKind.True || ce.ValueKind == JsonValueKind.False)
+                && ce.GetBoolean();
+            string reason = doc.RootElement.TryGetProperty("pauseReason", out var pr) && pr.ValueKind == JsonValueKind.String
+                ? (pr.GetString() ?? "")
+                : "";
+            return (enabled, reason);
         }
         catch { }
-        return false;
+        return (false, "");
     }
+
+    private static bool ReadContinuousModeEnabled() => ReadContinuousModeState().Enabled;
 
     private static void WriteContinuousModeEnabled(bool enabled)
     {
@@ -133,9 +137,14 @@ public sealed class LanStatsServer : IDisposable
                 await Task.Delay(2000, ct);
             }
             if (ct.IsCancellationRequested) return;
-            if (!ReadContinuousModeEnabled()) return;
+            var (contEnabled, pauseReason) = ReadContinuousModeState();
+            if (!contEnabled) return;
+            if (string.Equals(pauseReason, "max_consecutive_rejections", StringComparison.OrdinalIgnoreCase)) return;
             if (File.Exists(StopFlagPath)) return;
             var cur = ReadTrainingStatus();
+            if (string.Equals(cur.State, "paused_rejections", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(cur.LoopHealth, "paused_rejections", StringComparison.OrdinalIgnoreCase))
+                return;
             int pid = cur.Pid ?? 0;
             bool alive = pid > 0 && IsProcessAlive(pid);
             if (!alive && !(_launchedTrainPid > 0 && IsProcessAlive(_launchedTrainPid)))
@@ -454,6 +463,25 @@ public sealed class LanStatsServer : IDisposable
         }
         s.TestingLossHistory = GetDblList("testingLossHistory");
         s.TestingLossStepIndices = GetIntList("testingLossStepIndices");
+        s.LossStepIndices = GetIntList("lossStepIndices");
+        s.LossHistoryStartStep = GetInt("lossHistoryStartStep") ?? 0;
+        s.CandidateVersion = GetStr("candidateVersion");
+        s.ConsecutiveRejections = GetInt("consecutiveRejections") ?? 0;
+        s.MaxConsecutiveRejections = GetInt("maxConsecutiveRejections") ?? 3;
+        s.LoopHealth = GetStr("loopHealth");
+        if (TryProp("diskWarnings", out var dwEl) && dwEl.ValueKind == JsonValueKind.Array)
+        {
+            var dw = new List<string>();
+            foreach (var item in dwEl.EnumerateArray())
+                if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                    dw.Add(item.GetString()!);
+            s.DiskWarnings = dw;
+        }
+        if (TryProp("aaProbeDelta", out var aaEl) && aaEl.ValueKind == JsonValueKind.Object)
+        {
+            try { s.AaProbeDelta = JsonSerializer.Deserialize<AaProbeDeltaModel>(aaEl.GetRawText()); }
+            catch { s.AaProbeDelta = null; }
+        }
         s.TestRows = GetInt("testRows") ?? 0;
         s.DiskFreedGb = GetDbl("diskFreedGb") ?? 0;
         s.OllamaQwenTags = GetInt("ollamaQwenTags") ?? 1;

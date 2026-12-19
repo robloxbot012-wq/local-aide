@@ -150,9 +150,9 @@ class ExportAdapterHardeningTests(unittest.TestCase):
             cfg_path, _, merged_expected = self._setup_mock_export_env(Path(tmp))
             observed: dict[str, object] = {}
 
-            def fake_convert(peft_dir: Path, adapter_gguf: Path, arch: str) -> tuple[int, float, int]:
+            def fake_convert(peft_dir: Path, adapter_gguf: Path, arch: str) -> tuple[int, float, int, bool]:
                 adapter_gguf.write_bytes(b"fake-adapter")
-                return (10, 32.0, 32)
+                return (10, 32.0, 32, True)
 
             def fake_merge(base_s1: Path, adapter_gguf: Path, out_merged: Path, scale: float) -> None:
                 observed["scale"] = scale
@@ -179,9 +179,9 @@ class ExportAdapterHardeningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path, _, merged_expected = self._setup_mock_export_env(Path(tmp))
 
-            def fake_convert(peft_dir: Path, adapter_gguf: Path, arch: str) -> tuple[int, float, int]:
+            def fake_convert(peft_dir: Path, adapter_gguf: Path, arch: str) -> tuple[int, float, int, bool]:
                 adapter_gguf.write_bytes(b"fake-adapter")
-                return (10, 64.0, 16)
+                return (10, 64.0, 16, True)
 
             def fake_merge(base_s1: Path, adapter_gguf: Path, out_merged: Path, scale: float) -> None:
                 self.assertAlmostEqual(scale, 64.0 / math.sqrt(16), places=9)
@@ -208,6 +208,22 @@ class ExportAdapterHardeningTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"LOCAL_AIDE_TRAINING_DIR": tmp}):
                 args = export_adapter.build_parser().parse_args([])
                 self.assertEqual(Path(args.config), Path(tmp) / "config.json")
+
+    def test_compute_lora_scale_standard_vs_rslora(self) -> None:
+        self.assertAlmostEqual(export_adapter.compute_lora_scale(32.0, 32, True), 32.0 / math.sqrt(32), places=9)
+        self.assertAlmostEqual(export_adapter.compute_lora_scale(32.0, 32, False), 1.0, places=9)
+        self.assertAlmostEqual(export_adapter.compute_lora_scale(64.0, 16, False), 4.0, places=9)
+
+    def test_assert_not_llama_router_rejects_router(self) -> None:
+        fake_resp = mock.MagicMock()
+        fake_resp.__enter__.return_value.read.return_value = b'{"version": "0.40.22-llama-router"}'
+        with mock.patch("urllib.request.urlopen", return_value=fake_resp):
+            with self.assertRaisesRegex(RuntimeError, "llama-router"):
+                export_adapter.assert_not_llama_router("http://127.0.0.1:11434")
+
+    def test_ollama_env_for_url_sets_isolated_host(self) -> None:
+        env = export_adapter._ollama_env_for_url("http://127.0.0.1:11439/")
+        self.assertEqual(env["OLLAMA_HOST"], "127.0.0.1:11439")
 
 
 class PrepareDatasetHardeningTests(unittest.TestCase):

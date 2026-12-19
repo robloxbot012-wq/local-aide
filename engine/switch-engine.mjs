@@ -9,13 +9,14 @@
  *   --drain-for-lora       : Stop llama-server.exe cleanly so A:\qwen4-lora gets 100% free VRAM
  */
 import http from "node:http";
-import { readFileSync, writeFileSync, existsSync, openSync, readdirSync, mkdirSync, unlinkSync, linkSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, openSync, readdirSync, mkdirSync, unlinkSync, linkSync, renameSync, rmSync, statSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = join(__dirname, "engine-config.json");
+const SHARDS_MANIFEST_PATH = join(__dirname, "active-shards.manifest.json");
 const ROUTER_SCRIPT = join(__dirname, "llama-router.mjs");
 const LOG_DIR = join(dirname(__dirname), "state");
 
@@ -27,56 +28,103 @@ function getArg(flag, fallback = "") {
 const hasFlag = (f) => args.includes(f);
 
 function readConfig() {
-  return JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+  return JSON.parse(readFileSync(CONFIG_PATH, "utf8").replace(/^\uFEFF/, ""));
 }
-function saveConfig(cfg) {
-  writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+function saveConfigIfModeChanged(cfg, prevMode) {
+  if (cfg.mode !== prevMode) {
+    writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+  }
+}
+function readJsonSafe(p) {
+  try {
+    if (!p || !existsSync(p)) return null;
+    return JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, ""));
+  } catch { return null; }
+}
+function writeJsonAtomic(p, obj) {
+  const tmp = `${p}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(obj, null, 2) + "\n", "utf8");
+  renameSync(tmp, p);
+}
+function readActiveDigestAndVersion(cfg) {
+  for (const p of [cfg.activeModelFile, "C:\\Users\\Jaydon\\local-aide\\state\\active-model.json"]) {
+    const j = readJsonSafe(p);
+    const digest = String(j?.digest || "").replace(/^sha256:/, "").trim();
+    if (digest) return { digest, version: String(j?.version || "active"), model: String(j?.model || cfg.modelTag || "qwen4-35b-a3b:iq4xs") };
+  }
+  return { digest: "", version: "unknown", model: String(cfg.modelTag || "qwen4-35b-a3b:iq4xs") };
+}
+function restorePrevShardsIfMissing(baseDir = __dirname) {
+  const cur = join(baseDir, "active-shards");
+  const prev = join(baseDir, "active-shards.prev");
+  if (!existsSync(cur) && existsSync(prev)) renameSync(prev, cur);
 }
 
-function resolveModelBlobPath(cfg) {
+export function stageShardsFromManifest(blobsDir, modelLayers, baseDir = __dirname, meta = {}) {
+  restorePrevShardsIfMissing(baseDir);
+  const tmpDir = join(baseDir, `active-shards.tmp-${process.pid}`);
+  const curDir = join(baseDir, "active-shards");
+  const prevDir = join(baseDir, "active-shards.prev");
+  rmSync(tmpDir, { recursive: true, force: true });
+  mkdirSync(tmpDir, { recursive: true });
+  const totalPad = String(modelLayers.length).padStart(5, "0");
+  const staged = [];
+  let totalBytes = 0;
+  try {
+    for (let i = 0; i < modelLayers.length; i++) {
+      const layer = modelLayers[i];
+      const srcBlob = join(blobsDir, String(layer.digest).replace(":", "-"));
+      if (!existsSync(srcBlob)) throw new Error(`Missing GGUF shard blob: ${srcBlob}`);
+      const st = statSync(srcBlob);
+      if (Number(layer.size || 0) > 0 && st.size !== Number(layer.size)) throw new Error(`Shard size mismatch for ${srcBlob}`);
+      const name = `model-${String(i + 1).padStart(5, "0")}-of-${totalPad}.gguf`;
+      linkSync(srcBlob, join(tmpDir, name));
+      totalBytes += st.size;
+      staged.push({ name, size: st.size, digest: layer.digest });
+    }
+    rmSync(prevDir, { recursive: true, force: true });
+    if (existsSync(curDir)) renameSync(curDir, prevDir);
+    try { renameSync(tmpDir, curDir); } catch (err) {
+      if (existsSync(prevDir) && !existsSync(curDir)) renameSync(prevDir, curDir);
+      throw err;
+    }
+    rmSync(prevDir, { recursive: true, force: true });
+    const firstShard = join(curDir, staged[0].name);
+    writeJsonAtomic(join(baseDir, "active-shards.manifest.json"), {
+      model: meta.model || "", version: meta.version || "", digest: meta.digest || "",
+      modelPath: firstShard, shardCount: staged.length, totalBytes, shards: staged,
+      updatedUtc: new Date().toISOString(),
+    });
+    return firstShard;
+  } catch (err) { rmSync(tmpDir, { recursive: true, force: true }); throw err; }
+}
+
+function resolveModelBlobPath(cfg, allowFallback = hasFlag("--allow-fallback")) {
+  restorePrevShardsIfMissing(__dirname);
   const blobsDir = cfg.ollamaBlobsDir || "C:\\Users\\Jaydon\\.ollama\\models\\blobs";
   for (const p of [cfg.activeModelFile, "C:\\Users\\Jaydon\\local-aide\\state\\active-model.json"]) {
     try {
-      if (!p || !existsSync(p)) continue;
-      const j = JSON.parse(readFileSync(p, "utf8"));
-      const digest = String(j.digest || "").replace(/^sha256:/, "").trim();
+      const j = readJsonSafe(p);
+      const digest = String(j?.digest || "").replace(/^sha256:/, "").trim();
       if (!digest) continue;
       const manifestPath = join(blobsDir, `sha256-${digest}`);
       if (!existsSync(manifestPath)) continue;
-
-      // Check if sha256-<digest> is an Ollama JSON manifest referencing 1..N GGUF shard blobs
       const head = readFileSync(manifestPath).subarray(0, 4).toString("ascii");
-      if (head === "GGUF") return manifestPath;
-
+      const meta = { model: j?.model || cfg.modelTag || "qwen4-35b-a3b:iq4xs", version: j?.version || "active", digest };
+      if (head === "GGUF") {
+        const st = statSync(manifestPath);
+        writeJsonAtomic(SHARDS_MANIFEST_PATH, { ...meta, modelPath: manifestPath, shardCount: 1, totalBytes: st.size, shards: [{ name: `sha256-${digest}`, size: st.size, digest: `sha256:${digest}` }], updatedUtc: new Date().toISOString() });
+        return manifestPath;
+      }
       const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
       const modelLayers = (manifest.layers || []).filter((l) => l.mediaType === "application/vnd.ollama.image.model" && l.digest);
-      if (modelLayers.length === 1) {
-        const single = join(blobsDir, modelLayers[0].digest.replace(":", "-"));
-        if (existsSync(single)) return single;
-      } else if (modelLayers.length > 1) {
-        const shardsDir = join(__dirname, "active-shards");
-        mkdirSync(shardsDir, { recursive: true });
-        for (const existing of readdirSync(shardsDir)) {
-          try { unlinkSync(join(shardsDir, existing)); } catch {}
-        }
-        const totalPad = String(modelLayers.length).padStart(5, "0");
-        let firstShardPath = null;
-        for (let i = 0; i < modelLayers.length; i++) {
-          const srcBlob = join(blobsDir, modelLayers[i].digest.replace(":", "-"));
-          if (!existsSync(srcBlob)) throw new Error(`Missing GGUF shard blob: ${srcBlob}`);
-          const shardName = `model-${String(i + 1).padStart(5, "0")}-of-${totalPad}.gguf`;
-          const dstShard = join(shardsDir, shardName);
-          linkSync(srcBlob, dstShard);
-          if (i === 0) firstShardPath = dstShard;
-        }
-        if (firstShardPath) return firstShardPath;
-      }
+      if (modelLayers.length >= 1) return stageShardsFromManifest(blobsDir, modelLayers, __dirname, meta);
     } catch (err) {
-      console.error(`[switch-engine] resolveModelBlobPath warn (${p}): ${err.message}`);
+      console.error(`[switch-engine] resolveModelBlobPath error (${p}): ${err.message}`);
     }
   }
-  if (cfg.fallbackModelPath && existsSync(cfg.fallbackModelPath)) return cfg.fallbackModelPath;
-  throw new Error("Could not locate active qwen4 GGUF blob on disk");
+  if (allowFallback && cfg.fallbackModelPath && existsSync(cfg.fallbackModelPath)) return cfg.fallbackModelPath;
+  throw new Error("Could not locate active qwen4 GGUF blob on disk (pass --allow-fallback to permit fallbackModelPath)");
 }
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
@@ -239,83 +287,52 @@ async function waitForVramFree(minFreeMiB = 18000, maxSec = 15) {
 }
 
 async function startCanary(cfg) {
+  const prevMode = cfg.mode;
   cfg.mode = "canary";
-  saveConfig(cfg);
+  saveConfigIfModeChanged(cfg, prevMode);
   stopRouterAndLlama();
   stopOllama();
   await waitForVramFree(18000, 15);
-
   const host = cfg.canaryHost || "0.0.0.0";
   const port = Number(cfg.canaryPort || 11438);
   const lsArgs = buildLlamaServerArgs(cfg, host, port);
   const cuda = resolveCudaRuntimeEnv(cfg);
-  const pid = spawnDetached(
-    cfg.engineExe,
-    lsArgs,
-    cuda.env,
-    "llama-server-canary.log",
-    cuda.cwd
-  );
-  const ok = await waitForUrl(`http://127.0.0.1:${port}/health`, 90);
-  if (!ok) throw new Error(`Canary llama-server failed to become healthy on :${port}`);
+  const pid = spawnDetached(cfg.engineExe, lsArgs, cuda.env, "llama-server-canary.log", cuda.cwd);
+  if (!(await waitForUrl(`http://127.0.0.1:${port}/health`, 90))) throw new Error(`Canary llama-server failed to become healthy on :${port}`);
   boostLlamaPriority();
-  const vram = getFreeVramMiB();
-  console.log(JSON.stringify({ action: "canary", ok: true, pid, port, vram }));
+  console.log(JSON.stringify({ action: "canary", ok: true, pid, port, vram: getFreeVramMiB() }));
 }
 
 async function startLlamaProd(cfg) {
+  const prevMode = cfg.mode;
   cfg.mode = "llama-server";
-  saveConfig(cfg);
+  saveConfigIfModeChanged(cfg, prevMode);
   stopRouterAndLlama();
   stopOllama();
   await waitForVramFree(18000, 15);
-
   const eHost = cfg.engineHost || "127.0.0.1";
   const ePort = Number(cfg.enginePort || 11436);
   const rPort = Number(cfg.routerPort || 11434);
-
   const lsArgs = buildLlamaServerArgs(cfg, eHost, ePort);
   const cuda = resolveCudaRuntimeEnv(cfg);
-  const lsPid = spawnDetached(
-    cfg.engineExe,
-    lsArgs,
-    cuda.env,
-    "llama-server-prod.log",
-    cuda.cwd
-  );
-  const okEngine = await waitForUrl(`http://127.0.0.1:${ePort}/health`, 90);
-  if (!okEngine) throw new Error(`Prod llama-server failed to become healthy on :${ePort}`);
+  const lsPid = spawnDetached(cfg.engineExe, lsArgs, cuda.env, "llama-server-prod.log", cuda.cwd);
+  if (!(await waitForUrl(`http://127.0.0.1:${ePort}/health`, 90))) throw new Error(`Prod llama-server failed to become healthy on :${ePort}`);
   boostLlamaPriority();
-
-  const routerPid = spawnDetached(
-    process.execPath,
-    [ROUTER_SCRIPT],
-    { LOCAL_AIDE_ENGINE_CONFIG: CONFIG_PATH },
-    "llama-router.log"
-  );
-  const okRouter = await waitForUrl(`http://127.0.0.1:${rPort}/api/tags`, 15);
-  if (!okRouter) throw new Error(`llama-router failed to become healthy on :${rPort}`);
-
-  const vram = getFreeVramMiB();
-  console.log(JSON.stringify({ action: "llama-server", ok: true, llamaPid: lsPid, routerPid, enginePort: ePort, routerPort: rPort, vram }));
+  const routerPid = spawnDetached(process.execPath, [ROUTER_SCRIPT], { LOCAL_AIDE_ENGINE_CONFIG: CONFIG_PATH }, "llama-router.log");
+  if (!(await waitForUrl(`http://127.0.0.1:${rPort}/router/health`, 15))) throw new Error(`llama-router failed to become healthy on :${rPort}`);
+  console.log(JSON.stringify({ action: "llama-server", ok: true, llamaPid: lsPid, routerPid, enginePort: ePort, routerPort: rPort, vram: getFreeVramMiB() }));
 }
 
 async function rollbackToOllama(cfg) {
+  const prevMode = cfg.mode;
   cfg.mode = "ollama";
-  saveConfig(cfg);
+  saveConfigIfModeChanged(cfg, prevMode);
   stopRouterAndLlama();
   await sleep(1200);
-
   const localAppData = process.env.LOCALAPPDATA || "C:\\Users\\Jaydon\\AppData\\Local";
   const ollamaExe = join(localAppData, "Programs", "Ollama", "ollama.exe");
-  const pid = spawnDetached(
-    existsSync(ollamaExe) ? ollamaExe : "ollama",
-    ["serve"],
-    { OLLAMA_HOST: "0.0.0.0:11434" },
-    "ollama-rollback.log"
-  );
-  const ok = await waitForUrl("http://127.0.0.1:11434/api/tags", 20);
-  if (!ok) throw new Error("Ollama failed to become healthy on :11434 during rollback");
+  const pid = spawnDetached(existsSync(ollamaExe) ? ollamaExe : "ollama", ["serve"], { OLLAMA_HOST: "0.0.0.0:11434" }, "ollama-rollback.log");
+  if (!(await waitForUrl("http://127.0.0.1:11434/api/tags", 20))) throw new Error("Ollama failed to become healthy on :11434 during rollback");
   console.log(JSON.stringify({ action: "ollama-rollback", ok: true, pid, port: 11434 }));
 }
 
@@ -323,19 +340,32 @@ async function main() {
   const cfg = readConfig();
   if (hasFlag("--drain-for-lora")) {
     stopRouterAndLlama();
+    stopOllama();
     await sleep(1500);
     console.log(JSON.stringify({ action: "drain-for-lora", ok: true, vram: getFreeVramMiB() }));
     return;
   }
-
   if (hasFlag("--ensure")) {
+    const lk = readJsonSafe("A:\\qwen4-lora\\state\\run-lock.json");
+    const ts = readJsonSafe("A:\\qwen4-lora\\state\\training-status.json");
+    const tsState = String(ts?.state || "").toLowerCase();
+    const lockActive = Boolean(lk && Number(lk.pid) > 0) || tsState === "running" || tsState === "evaluating" || tsState === "training";
+    if (lockActive && !hasFlag("--force")) {
+      console.log(JSON.stringify({ action: "ensure", skipped: true, reason: "training_or_diag_active", state: tsState || "run_lock" }));
+      return;
+    }
     if (cfg.mode === "llama-server") {
       const eOk = await httpOk(`http://127.0.0.1:${cfg.enginePort || 11436}/health`);
-      const rOk = await httpOk(`http://127.0.0.1:${cfg.routerPort || 11434}/api/tags`);
-      if (eOk && rOk) {
-        console.log(JSON.stringify({ action: "ensure", mode: "llama-server", alreadyHealthy: true }));
+      const rOk = await httpOk(`http://127.0.0.1:${cfg.routerPort || 11434}/router/health`);
+      const active = readActiveDigestAndVersion(cfg);
+      const loaded = readJsonSafe(SHARDS_MANIFEST_PATH);
+      const loadedDigest = String(loaded?.digest || "").replace(/^sha256:/, "").trim();
+      const digestMatch = Boolean(active.digest && loadedDigest && active.digest === loadedDigest);
+      if (eOk && rOk && digestMatch) {
+        console.log(JSON.stringify({ action: "ensure", mode: "llama-server", alreadyHealthy: true, digest: loadedDigest }));
         return;
       }
+      console.log(JSON.stringify({ action: "ensure", mode: "llama-server", reloading: true, eOk, rOk, digestMatch, activeDigest: active.digest, loadedDigest }));
       await startLlamaProd(cfg);
       return;
     }
@@ -360,7 +390,10 @@ async function main() {
   process.exit(2);
 }
 
-main().catch((err) => {
-  console.error("SWITCH_ENGINE_FATAL:", err?.message || err);
-  process.exit(1);
-});
+const isMain = process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === process.argv[1].toLowerCase();
+if (isMain) {
+  main().catch((err) => {
+    console.error("SWITCH_ENGINE_FATAL:", err?.message || err);
+    process.exit(1);
+  });
+}

@@ -22,16 +22,21 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-# Safely import status_writer from the same directory
-try:
-    from . import status_writer
-except ImportError:
-    try:
-        import status_writer
-    except ImportError:
-        status_writer = None
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
-STATUS_FILE = Path(r"A:\qwen4-lora\state\training-status.json")
+import adapter_state  # noqa: E402
+import eval_metrics  # noqa: E402
+import probe_grader  # noqa: E402
+import status_writer  # noqa: E402
+
+
+def _training_dir() -> Path:
+    return adapter_state.training_dir()
+
+
+STATUS_FILE = _training_dir() / "state" / "training-status.json"
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are Local Aide, a concise, accurate local coding and engineering assistant. "
@@ -59,29 +64,28 @@ def list_ollama_tags(ollama_url: str) -> List[str]:
     return [str(m.get("name", "")) for m in data.get("models", []) if m.get("name")]
 
 
-def run_ollama_cp(src: str, dst: str) -> Tuple[bool, str]:
-    proc = subprocess.run(
-        ["ollama", "cp", src, dst],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-    )
-    out = (proc.stdout or "") + (proc.stderr or "")
-    return proc.returncode == 0, out.strip()
+_ACTIVE_OLLAMA_URL: Optional[str] = None
 
 
-def run_ollama_rm(tag: str) -> bool:
+def _ollama_cli_env(ollama_url: Optional[str] = None) -> Dict[str, str]:
+    env = dict(os.environ)
+    target = (ollama_url or _ACTIVE_OLLAMA_URL or "").strip().rstrip("/")
+    for prefix in ("http://", "https://"):
+        if target.lower().startswith(prefix):
+            target = target[len(prefix):]
+    if target:
+        env["OLLAMA_HOST"] = target
+    return env
+
+
+def run_ollama_cp(src: str, dst: str, ollama_url: Optional[str] = None) -> Tuple[bool, str]:
+    proc = subprocess.run(["ollama", "cp", src, dst], env=_ollama_cli_env(ollama_url), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    return proc.returncode == 0, ((proc.stdout or "") + (proc.stderr or "")).strip()
+
+
+def run_ollama_rm(tag: str, ollama_url: Optional[str] = None) -> bool:
     try:
-        proc = subprocess.run(
-            ["ollama", "rm", tag],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-        )
+        proc = subprocess.run(["ollama", "rm", tag], env=_ollama_cli_env(ollama_url), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         return proc.returncode == 0
     except Exception:
         return False
@@ -201,85 +205,12 @@ def query_model(
 
 
 def extract_code(text: str) -> str:
-    m = CODE_BLOCK_RE.search(text)
-    if m:
-        return m.group(1).strip()
-    return text.strip().strip("`").strip()
+    return probe_grader.extract_code(text)
 
 
 def grade_probe(probe: Dict[str, Any], response: str) -> Tuple[bool, str]:
-    if not response.strip():
-        return False, "empty_response"
-    check = probe.get("check") or {}
-    ctype = check.get("type")
-
-    if ctype == "python_exec":
-        code = extract_code(response)
-        max_lines = check.get("max_lines")
-        if max_lines is not None:
-            non_empty = [ln for ln in code.splitlines() if ln.strip()]
-            if len(non_empty) > int(max_lines):
-                return False, f"too_many_lines:{len(non_empty)}>{max_lines}"
-        try:
-            ast.parse(code)
-        except SyntaxError as exc:
-            return False, f"syntax_error:{exc}"
-        ns: Dict[str, Any] = {}
-        try:
-            exec(compile(code, "<probe>", "exec"), ns, ns)
-            for test_stmt in check.get("tests", []):
-                exec(compile(test_stmt, "<test>", "exec"), ns, ns)
-        except Exception as exc:
-            return False, f"exec_failed:{type(exc).__name__}:{exc}"
-        return True, "ok"
-
-    if ctype == "json_equals":
-        raw = extract_code(response)
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            return False, f"invalid_json:{exc}"
-        expected = check.get("expected")
-        if parsed != expected:
-            return False, f"json_mismatch:got={parsed!r}"
-        return True, "ok"
-
-    if ctype == "regex_test":
-        pat_raw = extract_code(response).splitlines()[0].strip()
-        # Strip surrounding slashes or quotes if model wrapped it
-        if len(pat_raw) >= 2 and pat_raw[0] == pat_raw[-1] and pat_raw[0] in ("/", "'", '"', "`"):
-            pat_raw = pat_raw[1:-1]
-        try:
-            compiled = re.compile(pat_raw)
-        except re.error as exc:
-            return False, f"invalid_regex:{exc}"
-        for sample in check.get("accept", []):
-            if compiled.search(sample) is None:
-                return False, f"missed_accept:{sample}"
-        for sample in check.get("reject", []):
-            if compiled.search(sample) is not None:
-                return False, f"matched_reject:{sample}"
-        return True, "ok"
-
-    if ctype == "regex":
-        if check.get("single_line"):
-            non_empty_lines = [ln for ln in response.strip().splitlines() if ln.strip()]
-            if len(non_empty_lines) != 1:
-                return False, f"not_single_line:{len(non_empty_lines)}"
-        words = re.findall(r"\S+", response.strip())
-        if "min_words" in check and len(words) < int(check["min_words"]):
-            return False, f"too_few_words:{len(words)}"
-        if "max_words" in check and len(words) > int(check["max_words"]):
-            return False, f"too_many_words:{len(words)}"
-        for pat in check.get("must_match", []):
-            if not re.search(pat, response, re.IGNORECASE):
-                return False, f"missing_pattern:{pat}"
-        for pat in check.get("must_not_match", []):
-            if re.search(pat, response, re.IGNORECASE):
-                return False, f"forbidden_pattern:{pat}"
-        return True, "ok"
-
-    return False, f"unknown_check_type:{ctype}"
+    """Strict (bool, str) wrapper over probe_grader.grade_probe() (passed iff score >= 1.0)."""
+    return probe_grader.grade_probe_bool(probe, response)
 
 
 def load_probes(path: Path) -> List[Dict[str, Any]]:
@@ -353,6 +284,19 @@ def evaluate_model(
     }
 
 
+def evaluate_aa_promotion_gate(
+    cand_aa_raw: float,
+    live_aa_raw: float,
+    cand_probe_score: float = 100.0,
+    live_probe_score: float = 100.0,
+    **_unused: Any,
+) -> Tuple[bool, str]:
+    """Strict unrounded raw AA non-regression hard gate (no wobble or blind-audit bypass)."""
+    if float(cand_aa_raw) + 1e-9 >= float(live_aa_raw):
+        return True, f"aa_non_regressed (cand_raw={float(cand_aa_raw):.4f} >= live_raw={float(live_aa_raw):.4f})"
+    return False, f"aa_regressed (cand_raw={float(cand_aa_raw):.4f} < live_raw={float(live_aa_raw):.4f})"
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Evaluate live vs candidate on 10 probes + AA Intelligence Index, overwrite live tag on non-regression, clean tags/cache, and sync local-aide."
@@ -368,26 +312,42 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--live-tag", default=None)
     parser.add_argument("--base-tag", default=None)
     parser.add_argument("--candidate-tag", default=None)
-    parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    parser.add_argument("--ollama-url", default="http://127.0.0.1:11439")
     parser.add_argument("--probes", default=r"A:\qwen4-lora\benchmarks\local_aide_probes.jsonl")
+    parser.add_argument("--aa-probes", default=None, help="Path to AA probe JSONL (defaults to config aa_probes_path)")
+    parser.add_argument("--keep-rejected", type=int, default=None, help="Max quarantined rejected adapters to retain")
+    parser.add_argument("--max-consecutive-rejections", type=int, default=None)
     parser.add_argument("--reports-dir", default=r"A:\qwen4-lora\reports")
     parser.add_argument("--baseline-only", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--skip-aa", action="store_true")
     parser.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args(argv)
+    global _ACTIVE_OLLAMA_URL
+    _ACTIVE_OLLAMA_URL = args.ollama_url
 
     cfg: Dict[str, Any] = {}
     cfg_path = Path(args.config)
     if cfg_path.is_file():
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
 
     args.live_tag = args.live_tag or str(cfg.get("ollama_live_tag", "qwen4-35b-a3b:iq4xs"))
     args.base_tag = args.base_tag or str(cfg.get("ollama_base_tag", "qwen4-35b-a3b:iq4xs-base"))
     args.candidate_tag = args.candidate_tag or str(cfg.get("ollama_candidate_tag", "qwen4-35b-a3b:iq4xs-candidate"))
     delete_base = bool(cfg.get("delete_base_ollama_tag", True))
     keep_peft = int(cfg.get("keep_promoted_peft_count", 2))
+    keep_rejected = int(args.keep_rejected if args.keep_rejected is not None else cfg.get("keep_rejected_count", 2))
+    max_consec_rej = int(
+        args.max_consecutive_rejections
+        if args.max_consecutive_rejections is not None
+        else cfg.get("max_consecutive_rejections", 3)
+    )
     adapters_dir = Path(cfg.get("adapters_dir", r"A:\qwen4-lora\adapters"))
+    warn_c_gb = float(cfg.get("c_drive_warn_free_gb", 40.0))
+    _c_free_gb, c_disk_warn = adapter_state.check_disk_warning(warn_free_gb=warn_c_gb)
+    disk_warnings = [c_disk_warn] if c_disk_warn else []
+    for w in disk_warnings:
+        print(f"[eval_and_promote] DISK_WARN {w}", flush=True)
 
     ts_utc = datetime.datetime.now(datetime.timezone.utc)
     stamp = ts_utc.strftime("%Y%m%d-%H%M%S")
@@ -396,45 +356,45 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("No probes loaded.", file=sys.stderr)
         return 2
 
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import aa_intelligence_eval as aa_mod  # type: ignore
+
+    try:
+        ollama_ver = aa_mod.assert_native_ollama(args.ollama_url)
+    except aa_mod.EvalInfraError as exc:
+        print(f"[eval_and_promote] EVAL_INFRA_ERROR: {exc}", file=sys.stderr, flush=True)
+        return 3
+
     snapshot_info = ensure_base_snapshot(args.ollama_url, args.live_tag, args.base_tag, delete_base_tag=delete_base)
     live_eval = evaluate_model(args.ollama_url, args.live_tag, probes, args.timeout, tag_label="live")
 
-    # Optional AA Intelligence eval setup
-    aa_mod = None
+    aa_probes_path = Path(args.aa_probes or cfg.get("aa_probes_path") or aa_mod.DEFAULT_PROBES)
+    aa_seed = int(cfg.get("aa_eval_seed", 42))
+    aa_timeout = int(cfg.get("aa_eval_timeout_sec", args.timeout))
+    aa_keep_alive = str(cfg.get("aa_keep_alive", "5m"))
     live_aa_res: Optional[Dict[str, Any]] = None
     base_aa_res: Optional[Dict[str, Any]] = None
     cand_aa_res: Optional[Dict[str, Any]] = None
+    aa_diff: Optional[Dict[str, Any]] = None
+    aa_identity: Optional[probe_grader.SuiteIdentity] = None
+    aa_probes: List[Dict[str, Any]] = []
     if not args.skip_aa and not args.baseline_only:
-        try:
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            import aa_intelligence_eval as aa_mod  # type: ignore
+        aa_probes, aa_identity = probe_grader.load_probe_suite(aa_probes_path)
+        if aa_mod.BASE_CACHE_PATH.is_file():
+            cached_base = json.loads(aa_mod.BASE_CACHE_PATH.read_text(encoding="utf-8-sig"))
+            if probe_grader.suites_match(aa_identity, cached_base)[0]:
+                base_aa_res = cached_base
 
-            aa_probes = [
-                json.loads(line)
-                for line in Path(aa_mod.DEFAULT_PROBES).read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
-            if aa_mod.BASE_CACHE_PATH.is_file():
-                base_aa_res = json.loads(aa_mod.BASE_CACHE_PATH.read_text(encoding="utf-8"))
-            if aa_mod.LATEST_PATH.is_file():
-                latest_aa = json.loads(aa_mod.LATEST_PATH.read_text(encoding="utf-8"))
-                live_aa_res = latest_aa.get("current")
-            if not live_aa_res:
-                live_aa_res = aa_mod.evaluate_model(args.ollama_url, args.live_tag, aa_probes)
-        except Exception as exc:
-            print(f"[eval_and_promote] AA eval setup warning: {exc}", flush=True)
-            aa_mod = None
-
-    live_aa_cal = (
-        aa_mod.build_calibrated_report(base_aa_res or live_aa_res, live_aa_res)
-        if (aa_mod is not None and live_aa_res is not None)
-        else None
-    )
+    live_aa_cal = None
     cand_aa_cal: Optional[Dict[str, Any]] = None
+    active_model_path = Path(cfg.get("active_model_file", r"A:\qwen4-lora\state\active-model.json"))
+    current_active_ver, _, _ = adapter_state.read_active_model(active_model_path)
 
     report: Dict[str, Any] = {
         "ts_utc": ts_utc.isoformat(),
         "version": args.version or "",
+        "active_version_before": current_active_ver,
+        "ollama_version": ollama_ver,
         "testing_loss": args.testing_loss,
         "audit_loss": args.audit_loss,
         "live_audit_loss": args.live_audit_loss,
@@ -444,8 +404,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         "base_snapshot": snapshot_info,
         "live": live_eval,
         "candidate": None,
-        "live_aa_score": live_aa_cal["currentIntelligenceScore"] if live_aa_cal else None,
+        "live_aa_score": None,
         "candidate_aa_score": None,
+        "suite_identity": aa_identity.to_dict() if aa_identity else None,
+        "aa_diff": None,
+        "disk_warnings": disk_warnings,
         "promoted": False,
         "decision": "baseline_only" if args.baseline_only else "pending",
     }
@@ -463,50 +426,65 @@ def main(argv: Optional[List[str]] = None) -> int:
             report["candidate"] = cand_eval
 
             aa_ok = True
-            if aa_mod is not None and live_aa_res is not None:
+            if not args.skip_aa:
+                assert aa_identity is not None
                 try:
-                    aa_probes = [
-                        json.loads(line)
-                        for line in Path(aa_mod.DEFAULT_PROBES).read_text(encoding="utf-8").splitlines()
-                        if line.strip()
-                    ]
-                    cand_aa_res = aa_mod.evaluate_model(args.ollama_url, args.candidate_tag, aa_probes)
-                    cand_aa_cal = aa_mod.build_calibrated_report(base_aa_res or live_aa_res, cand_aa_res)
-                    report["candidate_aa_score"] = cand_aa_cal["currentIntelligenceScore"]
-                    aa_ok = cand_aa_res["intelligence_score"] >= live_aa_res["intelligence_score"]
-                except Exception as exc:
-                    print(f"[eval_and_promote] AA candidate eval warning: {exc}", flush=True)
+                    live_aa_res, cand_aa_res, aa_diff = aa_mod.evaluate_side_by_side(
+                        args.ollama_url, args.live_tag, args.candidate_tag, aa_probes, aa_identity,
+                        timeout=aa_timeout, seed=aa_seed, keep_alive=aa_keep_alive,
+                    )
+                except aa_mod.EvalInfraError as exc:
+                    report["decision"] = f"eval_infra_error: {exc}"
+                    report_path = Path(args.reports_dir) / f"eval-{stamp}.json"
+                    report_path.parent.mkdir(parents=True, exist_ok=True)
+                    adapter_state.atomic_write_json(report_path, report)
+                    adapter_state.atomic_write_json(Path(args.reports_dir) / "latest.json", report)
+                    print(f"[eval_and_promote] EVAL_INFRA_ERROR: {exc}", file=sys.stderr, flush=True)
+                    return 3
+                base_ref = base_aa_res or live_aa_res
+                live_aa_cal = aa_mod.build_calibrated_report(base_ref, live_aa_res)
+                cand_aa_cal = aa_mod.build_calibrated_report(base_ref, cand_aa_res)
+                report["live_aa_score"] = live_aa_cal["currentIntelligenceScore"]
+                report["candidate_aa_score"] = cand_aa_cal["currentIntelligenceScore"]
+                report["aa_diff"] = aa_diff
+                aa_ok, aa_gate_reason = evaluate_aa_promotion_gate(
+                    cand_aa_raw=float(cand_aa_res["raw_unclamped"]),
+                    live_aa_raw=float(live_aa_res["raw_unclamped"]),
+                    cand_probe_score=float(cand_eval["score"]),
+                    live_probe_score=float(live_eval["score"]),
+                )
+                report["aa_gate_reason"] = aa_gate_reason
 
             audit_ok = True
             if args.audit_loss is not None and args.live_audit_loss is not None:
-                audit_rise = float(args.audit_loss) - float(args.live_audit_loss)
-                audit_z = args.audit_paired_z
-                if audit_z is None and args.audit_paired_se is not None:
-                    audit_z = audit_rise / max(float(args.audit_paired_se), 1e-5)
-                if audit_rise > 0.005 and (audit_z is None or float(audit_z) >= 1.96):
-                    audit_ok = False
+                audit_ok = not eval_metrics.is_audit_loss_regressed(
+                    float(args.audit_loss),
+                    float(args.live_audit_loss),
+                    paired_se=args.audit_paired_se,
+                    paired_z=args.audit_paired_z,
+                )
 
+            prev_tag = f"{args.candidate_tag}-prev"
+            has_prev = False
             if cand_eval["score"] >= live_eval["score"] and aa_ok and audit_ok:
                 if args.dry_run:
                     report["decision"] = "would_promote"
                 else:
-                    prev_tag = f"{args.candidate_tag}-prev"
-                    has_prev = False
                     try:
-                        ok_prev, _ = run_ollama_cp(args.live_tag, prev_tag)
-                        has_prev = ok_prev
+                        has_prev, _ = run_ollama_cp(args.live_tag, prev_tag)
                     except Exception:
                         has_prev = False
                     ok, msg = run_ollama_cp(args.candidate_tag, args.live_tag)
-                    if ok:
+                    new_digest_check = get_model_digest(args.ollama_url, args.live_tag) if ok else ""
+                    if ok and new_digest_check:
                         report["promoted"] = True
                         report["decision"] = "promoted"
                         report["promote_output"] = msg
                     else:
-                        report["decision"] = f"promote_failed: {msg}"
+                        if has_prev:
+                            run_ollama_cp(prev_tag, args.live_tag)
+                        report["decision"] = f"promote_failed: {msg or 'empty_digest'}"
                         exit_code = 1
-                    if has_prev:
-                        run_ollama_rm(prev_tag)
             else:
                 if not audit_ok:
                     report["decision"] = (
@@ -514,7 +492,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     )
                 elif not aa_ok:
                     report["decision"] = (
-                        f"rejected_aa_regression ({report['candidate_aa_score']} < {report['live_aa_score']})"
+                        f"rejected_aa_regression ({report.get('aa_gate_reason') or report['candidate_aa_score']})"
                     )
                 else:
                     report["decision"] = "rejected_not_better"
@@ -522,96 +500,83 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not args.dry_run:
                 run_ollama_rm(args.candidate_tag)
 
-    remaining_qwen_tags = cleanup_non_live_qwen4_tags(
-        args.ollama_url,
-        args.live_tag,
-        delete_base=delete_base,
-        base_tag=args.base_tag,
-    ) if not args.dry_run else len([t for t in list_ollama_tags(args.ollama_url) if t.startswith("qwen4-35b-a3b:")])
-
     new_digest = get_model_digest(args.ollama_url, args.live_tag)
-    current_active_ver = "base"
-    if status_writer and STATUS_FILE.is_file():
-        try:
-            current_active_ver = str(status_writer.read_status(str(STATUS_FILE)).get("activeVersion") or "base")
-        except Exception:
-            pass
-
-    if not args.dry_run and not args.baseline_only:
-        if report["promoted"]:
-            if args.version:
-                current_active_ver = args.version
-            freed_gb_extra += prune_adapters_and_sync_latest(adapters_dir, args.version, keep_count=keep_peft)
-
-            # Update AA intelligence_latest.json (calibrated to Artificial Analysis Intelligence Index v5.0.2)
-            if aa_mod is not None and cand_aa_res is not None:
-                b_res = base_aa_res or live_aa_res or cand_aa_res
-                combined_aa = cand_aa_cal or aa_mod.build_calibrated_report(b_res, cand_aa_res)
-                aa_mod.LATEST_PATH.write_text(json.dumps(combined_aa, indent=2), encoding="utf-8")
-
-            # Update live per-task baselines in continuous-metrics.json from pending-promotion.json
-            pending_p = Path(args.pending_promotion) if args.pending_promotion else Path(
-                cfg.get("pending_promotion_file", r"A:\qwen4-lora\state\pending-promotion.json")
-            )
-            metrics_p = Path(cfg.get("continuous_metrics_file", r"A:\qwen4-lora\state\continuous-metrics.json"))
-            if metrics_p.is_file():
-                try:
-                    cm = json.loads(metrics_p.read_text(encoding="utf-8-sig"))
-                    if pending_p.is_file():
-                        pend_obj = json.loads(pending_p.read_text(encoding="utf-8-sig"))
-                        if isinstance(pend_obj.get("valTaskLosses"), dict) and pend_obj["valTaskLosses"]:
-                            cm["liveTaskLosses"] = pend_obj["valTaskLosses"]
-                            cm["bestTaskLosses"] = dict(pend_obj["valTaskLosses"])
-                        if isinstance(pend_obj.get("auditTaskLosses"), dict) and pend_obj["auditTaskLosses"]:
-                            cm["liveAuditTaskLosses"] = pend_obj["auditTaskLosses"]
-                    if args.audit_loss is not None:
-                        cm["liveAuditTestingLoss"] = round(float(args.audit_loss), 4)
-                        cm["auditTestingLoss"] = round(float(args.audit_loss), 4)
-                    tmp_cm = metrics_p.with_suffix(".tmp")
-                    tmp_cm.write_text(json.dumps(cm, indent=2, ensure_ascii=False), encoding="utf-8")
-                    os.replace(tmp_cm, metrics_p)
-                except Exception as exc:
-                    print(f"[eval_and_promote] metrics sync warning: {exc}", flush=True)
-
-            # Write active-model.json & purge stale local-aide SHA256 cache entries
-            active_meta = {
-                "model": args.live_tag,
-                "version": current_active_ver,
-                "digest": new_digest,
-                "testingLoss": args.testing_loss,
-                "auditTestingLoss": args.audit_loss,
-                "probeScore": cand_eval["score"] if cand_eval else live_eval["score"],
-                "aaScore": cand_aa_cal["currentIntelligenceScore"] if cand_aa_cal else (live_aa_cal["currentIntelligenceScore"] if live_aa_cal else None),
-                "promotedUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            }
-            for target_p in (
-                Path(cfg.get("active_model_file", r"A:\qwen4-lora\state\active-model.json")),
-                Path(cfg.get("local_aide_active_model_file", r"C:\Users\Jaydon\local-aide\state\active-model.json")),
-            ):
-                target_p.parent.mkdir(parents=True, exist_ok=True)
-                target_p.write_text(json.dumps(active_meta, indent=2), encoding="utf-8")
-
-            cache_dir = Path(cfg.get("local_aide_cache_dir", r"C:\Users\Jaydon\local-aide\state\cache"))
-            if cache_dir.is_dir():
-                for f in cache_dir.iterdir():
-                    if f.is_file():
-                        f.unlink(missing_ok=True)
-        elif args.version and args.version != current_active_ver:
-            # Rejected candidate: remove rejected folder completely
-            rej_dir = adapters_dir / args.version
-            if rej_dir.is_dir():
-                sz = sum(f.stat().st_size for f in rej_dir.rglob("*") if f.is_file())
-                shutil.rmtree(rej_dir, ignore_errors=True)
-                freed_gb_extra += round(sz / (1024**3), 2)
-
     reports_dir = Path(args.reports_dir)
     reports_dir.mkdir(parents=True, exist_ok=True)
     prefix = "baseline" if args.baseline_only else "eval"
     report_path = reports_dir / f"{prefix}-{stamp}.json"
     latest_path = reports_dir / "latest.json"
-    text = json.dumps(report, indent=2, ensure_ascii=False)
-    report_path.write_text(text + "\n", encoding="utf-8")
-    latest_path.write_text(text + "\n", encoding="utf-8")
+    metrics_p = Path(cfg.get("continuous_metrics_file", r"A:\qwen4-lora\state\continuous-metrics.json"))
+    consec_rejections = 0
+    if metrics_p.is_file():
+        consec_rejections = int(status_writer.read_json(metrics_p, {}).get("consecutiveRejections", 0) or 0)
+
+    if not args.dry_run and not args.baseline_only:
+        if report["promoted"]:
+            cand_ver = args.version or current_active_ver
+            active_meta = {
+                "model": args.live_tag, "version": cand_ver, "digest": new_digest,
+                "evalSchemaVersion": int(cfg.get("eval_schema_version", 2)),
+                "testingLoss": args.testing_loss, "auditTestingLoss": args.audit_loss,
+                "probeScore": cand_eval["score"] if cand_eval else live_eval["score"],
+                "aaScore": cand_aa_cal["currentIntelligenceScore"] if cand_aa_cal else None,
+                "suiteHash": aa_identity.suite_hash if aa_identity else None,
+                "promotedUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+            targets = [active_model_path, Path(cfg.get("local_aide_active_model_file", r"C:\Users\Jaydon\local-aide\state\active-model.json"))]
+            try:
+                freed_gb_extra += adapter_state.promote_adapter_atomic(
+                    adapters_dir, cand_ver, active_meta, targets, keep_promoted_count=keep_peft,
+                    suite_hash=aa_identity.suite_hash if aa_identity else None, eval_report=str(report_path),
+                )
+                current_active_ver = cand_ver
+                consec_rejections = 0
+            except Exception as exc:
+                if has_prev:
+                    run_ollama_cp(prev_tag, args.live_tag)
+                new_digest = get_model_digest(args.ollama_url, args.live_tag)
+                report["promoted"] = False
+                report["decision"] = f"promote_state_failed: {exc}"
+                exit_code = 1
+
+        if report["promoted"]:
+            if cand_aa_res is not None:
+                combined_aa = cand_aa_cal or aa_mod.build_calibrated_report(base_aa_res or live_aa_res or cand_aa_res, cand_aa_res)
+                adapter_state.atomic_write_json(aa_mod.LATEST_PATH, combined_aa)
+            pending_p = Path(args.pending_promotion) if args.pending_promotion else Path(cfg.get("pending_promotion_file", r"A:\qwen4-lora\state\pending-promotion.json"))
+            if metrics_p.is_file():
+                cm_patch: Dict[str, Any] = {"consecutiveRejections": 0}
+                if pending_p.is_file():
+                    pend_obj = json.loads(pending_p.read_text(encoding="utf-8-sig"))
+                    if isinstance(pend_obj.get("valTaskLosses"), dict) and pend_obj["valTaskLosses"]:
+                        cm_patch["liveTaskLosses"] = pend_obj["valTaskLosses"]
+                        cm_patch["bestTaskLosses"] = dict(pend_obj["valTaskLosses"])
+                    if isinstance(pend_obj.get("auditTaskLosses"), dict) and pend_obj["auditTaskLosses"]:
+                        cm_patch["liveAuditTaskLosses"] = pend_obj["auditTaskLosses"]
+                if args.audit_loss is not None:
+                    cm_patch["liveAuditTestingLoss"] = round(float(args.audit_loss), 4)
+                    cm_patch["auditTestingLoss"] = round(float(args.audit_loss), 4)
+                status_writer.patch_json_file(metrics_p, cm_patch, touch_updated_utc=False)
+            cache_dir = Path(cfg.get("local_aide_cache_dir", r"C:\Users\Jaydon\local-aide\state\cache"))
+            if cache_dir.is_dir():
+                for f in cache_dir.iterdir():
+                    if f.is_file():
+                        f.unlink(missing_ok=True)
+        elif str(report.get("decision") or "").startswith("rejected_") and args.version and args.version != current_active_ver:
+            q_meta = {"decision": report["decision"], "aa_gate_reason": report.get("aa_gate_reason"), "live_aa_score": report["live_aa_score"], "candidate_aa_score": report["candidate_aa_score"], "report": str(report_path)}
+            q_dst, q_freed = adapter_state.quarantine_rejected_adapter(adapters_dir, args.version, q_meta, aa_diff=aa_diff, keep_rejected_count=keep_rejected, stamp=stamp)
+            report["quarantine_path"] = str(q_dst) if q_dst else None
+            freed_gb_extra += q_freed
+            consec_rejections += 1
+            if metrics_p.is_file():
+                status_writer.patch_json_file(metrics_p, {"consecutiveRejections": consec_rejections}, touch_updated_utc=False)
+
+    remaining_qwen_tags = cleanup_non_live_qwen4_tags(
+        args.ollama_url, args.live_tag, delete_base=delete_base, base_tag=args.base_tag,
+    ) if not args.dry_run else len([t for t in list_ollama_tags(args.ollama_url) if t.startswith("qwen4-35b-a3b:")])
+    report["consecutive_rejections"] = consec_rejections
+    adapter_state.atomic_write_json(report_path, report)
+    adapter_state.atomic_write_json(latest_path, report)
 
     if status_writer:
         raw_live = float(live_eval.get("score_pct", live_eval.get("score", 0.0)))
@@ -623,16 +588,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         cur_st = status_writer.read_status(str(STATUS_FILE)) if hasattr(status_writer, "read_status") and STATUS_FILE.is_file() else {}
         prev_freed = float(cur_st.get("diskFreedGb", 0.0) or 0.0)
         promoted_cnt = int(cur_st.get("promotedCount", 0) or 0) + (1 if report["promoted"] else 0)
+        aa_compact = aa_mod.compact_diff_summary(aa_diff) if aa_diff is not None else None
+        loop_health = "paused_rejections" if consec_rejections >= max_consec_rej else ("rejection_streak" if consec_rejections > 0 else "healthy")
         patch: Dict[str, Any] = {
             "baselineScore": round(baseline_score, 1),
             "lastScore": round(last_score, 1),
             "activeVersion": current_active_ver,
+            "candidateVersion": args.version or "",
             "activeModelDigest": new_digest,
             "ollamaQwenTags": remaining_qwen_tags,
             "diskFreedGb": round(prev_freed + freed_gb_extra, 2),
             "promotedCount": promoted_cnt,
+            "consecutiveRejections": consec_rejections,
+            "maxConsecutiveRejections": max_consec_rej,
+            "loopHealth": loop_health,
+            "diskWarnings": disk_warnings,
             "progressPct": 100.0,
         }
+        if aa_compact is not None:
+            patch["aaProbeDelta"] = aa_compact
         if report["promoted"]:
             patch["lastResult"] = f"Promoted {current_active_ver} ({last_score:.0f}% probes)"
             if args.testing_loss is not None:
@@ -655,13 +629,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         "live_score": live_eval["score"],
         "live_passed": f"{live_eval['passed']}/{live_eval['total']}",
         "candidate_score": report["candidate"]["score"] if report["candidate"] else None,
-        "live_aa_score": report["live_aa_score"],
-        "candidate_aa_score": report["candidate_aa_score"],
-        "promoted": report["promoted"],
-        "active_version": current_active_ver,
-        "digest": new_digest,
-        "ollama_qwen_tags": remaining_qwen_tags,
-        "decision": report["decision"],
+        "live_aa_score": report["live_aa_score"], "candidate_aa_score": report["candidate_aa_score"],
+        "aa_probe_delta": aa_mod.compact_diff_summary(aa_diff) if aa_diff is not None else None,
+        "consecutive_rejections": consec_rejections, "promoted": report["promoted"],
+        "active_version": current_active_ver, "digest": new_digest,
+        "ollama_qwen_tags": remaining_qwen_tags, "decision": report["decision"],
     }
     print(json.dumps(summary, indent=2))
     return exit_code

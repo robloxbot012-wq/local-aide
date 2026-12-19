@@ -19,7 +19,7 @@ const unitOnly = process.argv.includes("--unit");
 // verify-gates.mjs needs a gate id argument and is driven by GATES.md; run it via its own CHECK lines.
 const SKIP = new Set(["verify-gates.mjs"]);
 // Suites that require live ServerPC completely (cannot run offline)
-const LIVE_ONLY = new Set(["verify-all-modes.mjs"]);
+const LIVE_ONLY = new Set(["verify-all-modes.mjs", "verify-training-parity.mjs"]);
 // Suites that support --unit-only in offline mode
 const SUPPORTS_UNIT_FLAG = new Set(["verify-local-agent.mjs", "verify-mcp-agents.mjs"]);
 

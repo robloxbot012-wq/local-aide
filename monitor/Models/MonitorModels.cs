@@ -134,6 +134,14 @@ public sealed class TrainingStatus
     [JsonPropertyName("evalSchemaVersion")] public int EvalSchemaVersion { get; set; } = 1;
     [JsonPropertyName("testingLossHistory")] public List<double> TestingLossHistory { get; set; } = new();
     [JsonPropertyName("testingLossStepIndices")] public List<int> TestingLossStepIndices { get; set; } = new();
+    [JsonPropertyName("lossStepIndices")] public List<int> LossStepIndices { get; set; } = new();
+    [JsonPropertyName("lossHistoryStartStep")] public int LossHistoryStartStep { get; set; }
+    [JsonPropertyName("candidateVersion")] public string CandidateVersion { get; set; } = "";
+    [JsonPropertyName("consecutiveRejections")] public int ConsecutiveRejections { get; set; }
+    [JsonPropertyName("maxConsecutiveRejections")] public int MaxConsecutiveRejections { get; set; } = 3;
+    [JsonPropertyName("loopHealth")] public string LoopHealth { get; set; } = "";
+    [JsonPropertyName("diskWarnings")] public List<string> DiskWarnings { get; set; } = new();
+    [JsonPropertyName("aaProbeDelta")] public AaProbeDeltaModel? AaProbeDelta { get; set; }
     [JsonPropertyName("testRows")] public int TestRows { get; set; }
     [JsonPropertyName("diskFreedGb")] public double DiskFreedGb { get; set; }
     [JsonPropertyName("ollamaQwenTags")] public int OllamaQwenTags { get; set; } = 0;
@@ -143,6 +151,19 @@ public sealed class TrainingStatus
     [JsonPropertyName("reuseFraction")] public double? ReuseFraction { get; set; }
     [JsonPropertyName("fit")] public FitStatusModel? Fit { get; set; }
     [JsonPropertyName("fitTimeline")] public List<FitTimelinePointModel> FitTimeline { get; set; } = new();
+}
+
+public sealed class AaProbeDeltaModel
+{
+    [JsonPropertyName("suiteHash")] public string SuiteHash { get; set; } = "";
+    [JsonPropertyName("probeCount")] public int ProbeCount { get; set; }
+    [JsonPropertyName("liveRaw")] public double? LiveRaw { get; set; }
+    [JsonPropertyName("candRaw")] public double? CandRaw { get; set; }
+    [JsonPropertyName("rawDelta")] public double? RawDelta { get; set; }
+    [JsonPropertyName("wins")] public int Wins { get; set; }
+    [JsonPropertyName("losses")] public int Losses { get; set; }
+    [JsonPropertyName("ties")] public int Ties { get; set; }
+    [JsonPropertyName("mcnemarP")] public double? McnemarP { get; set; }
 }
 
 public sealed class TestingLossCategoryModel

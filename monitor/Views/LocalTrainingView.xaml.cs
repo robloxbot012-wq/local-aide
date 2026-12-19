@@ -395,22 +395,32 @@ public partial class LocalTrainingView : UserControl
         }
 
         string st = (fit.State ?? "warming_up").Trim().ToLowerInvariant();
-        (string fgKey, string bgKey) = st switch
-        {
-            "healthy" => ("FitHealthy", "TintLocalBg"),
-            "overfitting" => ("FitOverfit", "TintDangerBg"),
-            "underfitting" => ("FitUnderfit", "TintWarningBg"),
-            "plateau" => ("FitPlateau", "TintBlueBg"),
-            _ => ("FitWarming", "TintPurpleBg")
-        };
+        bool pausedRej = string.Equals(ts.LoopHealth, "paused_rejections", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ts.State, "paused_rejections", StringComparison.OrdinalIgnoreCase);
+        bool rejStreak = !pausedRej && ts.ConsecutiveRejections > 0 && st == "healthy";
+        (string fgKey, string bgKey) = pausedRej
+            ? ("FitOverfit", "TintDangerBg")
+            : (rejStreak
+                ? ("FitUnderfit", "TintWarningBg")
+                : st switch
+                {
+                    "healthy" => ("FitHealthy", "TintLocalBg"),
+                    "overfitting" => ("FitOverfit", "TintDangerBg"),
+                    "underfitting" => ("FitUnderfit", "TintWarningBg"),
+                    "plateau" => ("FitPlateau", "TintBlueBg"),
+                    _ => ("FitWarming", "TintPurpleBg")
+                });
         var fg = (Brush)FindResource(fgKey);
         FitVerdictBadge.Background = (Brush)FindResource(bgKey);
         FitVerdictBadge.BorderBrush = fg;
         FitVerdictDot.Fill = fg;
         FitVerdictText.Foreground = fg;
-        string lbl = LossHistoryStore.FormatFitLabel(fit.State, fit.Subtype).ToUpperInvariant();
-        if (st == "warming_up") lbl = $"WARMING UP ({fit.NValid}/{Math.Max(1, fit.WarmupTarget)})";
-        if (fit.IsPartial) lbl += " • PARTIAL";
+        string lbl = pausedRej
+            ? $"PAUSED • REJECTIONS ({ts.ConsecutiveRejections}/{Math.Max(1, ts.MaxConsecutiveRejections)})"
+            : LossHistoryStore.FormatFitLabel(fit.State, fit.Subtype).ToUpperInvariant();
+        if (!pausedRej && rejStreak) lbl += $" • {ts.ConsecutiveRejections}/{Math.Max(1, ts.MaxConsecutiveRejections)} REJ";
+        if (!pausedRej && st == "warming_up") lbl = $"WARMING UP ({fit.NValid}/{Math.Max(1, fit.WarmupTarget)})";
+        if (!pausedRej && fit.IsPartial) lbl += " • PARTIAL";
         FitVerdictText.Text = lbl;
         FitConfidenceText.Text = $"{(int)Math.Round(Math.Clamp(fit.Confidence, 0.0, 1.0) * 100)}%";
 
@@ -586,6 +596,21 @@ public partial class LocalTrainingView : UserControl
         AddDetailRow("Intelligence (AA)", intelDisplay, intelBrush, true);
         AddDetailRow("AA Pillars (25% ea)", intelPillars, intelPillars == "—" ? textSecondary : textPrimary, true);
         AddDetailRow("Probe Score", scoreDisplay, scoreBrush, true);
+        if (ts.AaProbeDelta != null)
+        {
+            var ad = ts.AaProbeDelta;
+            string aaDeltaStr = $"+{ad.Wins}/-{ad.Losses}/={ad.Ties} (raw Δ {ad.RawDelta:+0.000;-0.000})";
+            AddDetailRow("AA Probe Delta", aaDeltaStr, ad.RawDelta >= 0 ? accentGreen : accentAmber, true);
+        }
+        if (ts.ConsecutiveRejections > 0 || string.Equals(ts.LoopHealth, "paused_rejections", StringComparison.OrdinalIgnoreCase))
+        {
+            string streakStr = $"{ts.ConsecutiveRejections}/{Math.Max(1, ts.MaxConsecutiveRejections)} ({(string.IsNullOrWhiteSpace(ts.LoopHealth) ? "rejection_streak" : ts.LoopHealth)})";
+            AddDetailRow("Rejection Streak", streakStr, accentAmber, true);
+        }
+        if (ts.DiskWarnings != null && ts.DiskWarnings.Count > 0)
+        {
+            AddDetailRow("Disk Warning", string.Join(" | ", ts.DiskWarnings), accentAmber, true);
+        }
         AddDetailRow("Last Result", lastResult, resultBrush, false);
     }
 

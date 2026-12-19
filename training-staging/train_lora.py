@@ -250,38 +250,24 @@ def configure_hf_env(cfg: Dict[str, Any]) -> Path:
 
 
 def next_adapter_version(adapters_dir: Path) -> str:
-    adapters_dir.mkdir(parents=True, exist_ok=True)
-    highest = 0
-    for entry in adapters_dir.iterdir():
-        if entry.is_dir():
-            m = re.fullmatch(r"v(\d+)", entry.name)
-            if m:
-                highest = max(highest, int(m.group(1)))
-    return f"v{highest + 1}"
+    import adapter_state
+    return adapter_state.next_candidate_version(adapters_dir)
 
 
 def resolve_latest_peft(adapters_dir: Path) -> Optional[Path]:
-    pointer = adapters_dir / "latest.txt"
-    if pointer.is_file():
-        ver = pointer.read_text(encoding="utf-8").strip()
-        if ver:
-            candidate = adapters_dir / ver / "peft"
-            if (candidate / "adapter_config.json").is_file():
-                return candidate
-    latest_dir = adapters_dir / "latest"
-    for candidate in (latest_dir / "peft", latest_dir):
+    import adapter_state
+    am_path = adapters_dir.parent / "state" / "active-model.json"
+    ver, digest, _ = adapter_state.read_active_model(am_path)
+    if ver != "base" and digest and (adapters_dir / ver / "promoted.ok").is_file():
+        candidate = adapters_dir / ver / "peft"
         if (candidate / "adapter_config.json").is_file():
             return candidate
     return None
 
 
 def update_latest_pointer(adapters_dir: Path, version: str, peft_dir: Path) -> None:
-    (adapters_dir / "latest.txt").write_text(version + "\n", encoding="utf-8")
-    latest_peft = adapters_dir / "latest" / "peft"
-    if latest_peft.exists():
-        shutil.rmtree(latest_peft)
-    latest_peft.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(peft_dir, latest_peft)
+    """Deprecated no-op: only eval_and_promote.py updates latest.txt after promotion."""
+    return None
 
 
 def format_chatml_fallback(messages: List[Dict[str, Any]]) -> str:
@@ -1361,7 +1347,7 @@ def train(args: argparse.Namespace) -> int:
         "finished_utc": datetime.now(timezone.utc).isoformat(),
     }
     (version_dir / "train_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    update_latest_pointer(adapters_dir, version, peft_dir)
+    # Do NOT update adapters/latest.txt here; only eval_and_promote.py writes latest.txt on promote.
 
     update_status(
         status_path,

@@ -44,6 +44,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import adapter_state
 import dataset_stream
 import eval_metrics
 import export_adapter
@@ -74,10 +75,7 @@ def log(msg: str) -> None:
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    adapter_state.atomic_write_json(path, data)
 
 
 def is_continuous_armed(cfg: Dict[str, Any]) -> bool:
@@ -98,39 +96,25 @@ def is_stop_requested(cfg: Dict[str, Any]) -> bool:
     return not is_continuous_armed(cfg)
 
 
-def next_candidate_version(adapters_dir: Path) -> str:
-    max_v = 0
-    if adapters_dir.is_dir():
-        for child in adapters_dir.iterdir():
-            if child.is_dir() and re.match(r"^v\d+$", child.name):
-                max_v = max(max_v, int(child.name[1:]))
-    return f"v{max_v + 1}"
+def next_candidate_version(
+    adapters_dir: Path,
+    metrics: Optional[Dict[str, Any]] = None,
+    active_version: str = "base",
+) -> str:
+    return adapter_state.next_candidate_version(adapters_dir, metrics=metrics, active_version=active_version)
 
 
 def resolve_compatible_promoted_peft(
-    adapters_dir: Path, lora_r: int, lora_alpha: int, use_rslora: bool
+    adapters_dir: Path,
+    lora_r: int,
+    lora_alpha: int,
+    use_rslora: bool,
+    active_model_path: Optional[Path] = None,
 ) -> Tuple[Optional[Path], str]:
-    latest_txt = adapters_dir / "latest.txt"
-    active_ver = "base"
-    if latest_txt.is_file():
-        v = latest_txt.read_text(encoding="utf-8-sig").strip()
-        if v:
-            cand = adapters_dir / v / "peft"
-            if not (cand / "adapter_model.safetensors").is_file():
-                cand = adapters_dir / v
-            if (cand / "adapter_model.safetensors").is_file() and (cand / "adapter_config.json").is_file():
-                acfg = json.loads((cand / "adapter_config.json").read_text(encoding="utf-8"))
-                cr = int(acfg.get("r", 0))
-                ca = float(acfg.get("lora_alpha", 0))
-                crs = bool(acfg.get("use_rslora", False))
-                if cr == lora_r and int(round(ca)) == int(round(lora_alpha)) and crs == use_rslora:
-                    return cand, v
-                log(
-                    f"Prior promoted adapter {v} config (r={cr}, alpha={ca}, rslora={crs}) differs from "
-                    f"upgraded rsLoRA config (r={lora_r}, alpha={lora_alpha}, rslora={use_rslora}); starting fresh upgraded adapter."
-                )
-                return None, v
-    return None, active_ver
+    am_path = active_model_path or (adapters_dir.parent / "state" / "active-model.json")
+    return adapter_state.resolve_promoted_adapter(
+        adapters_dir, am_path, lora_r, lora_alpha, use_rslora, log_fn=log
+    )
 
 
 def validate_peft_keys_and_coverage(model: Any) -> Tuple[int, int]:
@@ -342,8 +326,14 @@ def evaluate_testing_loss(
                     raise
     finally:
         if was_training:
-            model.train()
-        torch.cuda.empty_cache()
+            try:
+                model.train()
+            except Exception:
+                pass
+        try:
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     summary = eval_metrics.summarize_eval(
         task_results,
@@ -353,7 +343,11 @@ def evaluate_testing_loss(
     return summary, round(time.time() - t0, 1)
 
 
-def _load_metrics_state(metrics_path: Path, active_model_path: Path) -> Dict[str, Any]:
+def _load_metrics_state(
+    metrics_path: Path,
+    active_model_path: Path,
+    expected_schema_version: int = 2,
+) -> Dict[str, Any]:
     state: Dict[str, Any] = {
         "round": 0,
         "globalStep": 0,
@@ -381,9 +375,13 @@ def _load_metrics_state(metrics_path: Path, active_model_path: Path) -> Dict[str
         "currentLr": None,
         "effectiveBatchSize": None,
         "lossHistory": [],
+        "lossStepIndices": [],
+        "lossHistoryStartStep": 0,
         "testingLossHistory": [],
         "testingLossStepIndices": [],
         "promotedCount": 0,
+        "highestVersionNum": 0,
+        "consecutiveRejections": 0,
         "diskFreedGb": 0.0,
         "startLoss": None,
         "bestTrainLoss": None,
@@ -398,7 +396,12 @@ def _load_metrics_state(metrics_path: Path, active_model_path: Path) -> Dict[str
     if active_model_path.is_file():
         try:
             am = json.loads(active_model_path.read_text(encoding="utf-8-sig"))
-            if am.get("testingLoss") is not None and state.get("liveTestingLoss") is None:
+            am_schema = int(am.get("evalSchemaVersion", 1) or 1)
+            if (
+                am_schema == int(expected_schema_version)
+                and am.get("testingLoss") is not None
+                and state.get("liveTestingLoss") is None
+            ):
                 state["liveTestingLoss"] = float(am["testingLoss"])
         except Exception:
             pass
@@ -441,16 +444,21 @@ def run_continuous(args: argparse.Namespace) -> int:
     adapters_dir.mkdir(parents=True, exist_ok=True)
 
     run_start_ts = time.time()
+    eval_schema_version = int(cfg.get("eval_schema_version", 2))
     prev_status = read_status(str(status_path))
-    metrics = _load_metrics_state(metrics_path, active_model_path)
+    metrics = _load_metrics_state(metrics_path, active_model_path, expected_schema_version=eval_schema_version)
     qwen_tags, active_digest, prev_freed_gb = _get_live_status_extras(cfg)
     if metrics.get("diskFreedGb", 0.0) < prev_freed_gb:
         metrics["diskFreedGb"] = prev_freed_gb
 
-    eval_schema_version = int(cfg.get("eval_schema_version", 2))
     eval_max_seq_len = int(cfg.get("eval_max_seq_len", 1024))
     fresh_eval_size = int(cfg.get("fresh_eval_size", 32))
     eval_cat_weights = cfg.get("eval_category_weights") or eval_metrics.DEFAULT_CATEGORY_WEIGHTS
+    max_consec_rej = int(cfg.get("max_consecutive_rejections", 3))
+    _c_free_gb, c_disk_warn = adapter_state.check_disk_warning(warn_free_gb=float(cfg.get("c_drive_warn_free_gb", 40.0)))
+    disk_warnings = [c_disk_warn] if c_disk_warn else []
+    for dw in disk_warnings:
+        log(f"DISK_WARN {dw}")
 
     # One-time clean baseline migration when upgrading to eval_schema_version >= 2
     if int(metrics.get("evalSchemaVersion") or 1) < eval_schema_version:
@@ -555,7 +563,14 @@ def run_continuous(args: argparse.Namespace) -> int:
         testingLossHistory=list(metrics.get("testingLossHistory", [])),
         testingLossStepIndices=list(metrics.get("testingLossStepIndices", [])),
         lossHistory=list(metrics.get("lossHistory", [])),
+        lossStepIndices=list(metrics.get("lossStepIndices", [])),
+        lossHistoryStartStep=int(metrics.get("lossHistoryStartStep", 0) or 0),
         evalLossHistory=list(metrics.get("testingLossHistory", [])),
+        activeVersion=adapter_state.read_active_model(active_model_path)[0],
+        consecutiveRejections=int(metrics.get("consecutiveRejections", 0) or 0),
+        maxConsecutiveRejections=max_consec_rej,
+        loopHealth="paused_rejections" if int(metrics.get("consecutiveRejections", 0) or 0) >= max_consec_rej else "healthy",
+        diskWarnings=disk_warnings,
         ollamaQwenTags=qwen_tags,
         activeModelDigest=active_digest,
         diskFreedGb=round(float(metrics["diskFreedGb"]), 2),
@@ -663,8 +678,10 @@ def run_continuous(args: argparse.Namespace) -> int:
     total_lora, shexp_lora = validate_peft_keys_and_coverage(model)
     log(f"Verified PEFT tensors: {total_lora} total LoRA params ({shexp_lora} shared_expert Q8_0 params), 0 unmapped.")
 
-    # Resume existing rsLoRA r=32 weights if compatible promoted adapter exists
-    resume_peft, active_ver = resolve_compatible_promoted_peft(adapters_dir, lora_r, lora_alpha, use_rslora)
+    active_model_path = Path(cfg.get("active_model_file", str(adapter_state.training_dir() / "state" / "active-model.json")))
+    resume_peft, active_ver = resolve_compatible_promoted_peft(
+        adapters_dir, lora_r, lora_alpha, use_rslora, active_model_path=active_model_path
+    )
     if resume_peft is not None:
         from safetensors.torch import load_file
 
@@ -681,11 +698,12 @@ def run_continuous(args: argparse.Namespace) -> int:
     test_tensors = prepare_frozen_test_tensors(test_rows, tokenizer, eval_max_seq_len)
     audit_tensors = prepare_frozen_test_tensors(audit_rows, tokenizer, eval_max_seq_len)
 
-    if (
+    need_v2_baseline = (
         metrics.get("baseTestingLoss") is None
         or metrics.get("liveTestingLoss") is None
         or not metrics.get("liveTaskLosses")
-    ):
+    )
+    if need_v2_baseline:
         update_status(
             status_path,
             stage="evaluating",
@@ -708,10 +726,9 @@ def run_continuous(args: argparse.Namespace) -> int:
         )
         if metrics.get("baseTestingLoss") is None:
             metrics["baseTestingLoss"] = t_loss
-        if metrics.get("liveTestingLoss") is None:
-            metrics["liveTestingLoss"] = t_loss
-        if metrics.get("bestTestingLoss") is None:
-            metrics["bestTestingLoss"] = t_loss
+        # Always anchor live & best to the measured v2 loss of the currently loaded live weights
+        metrics["liveTestingLoss"] = t_loss
+        metrics["bestTestingLoss"] = t_loss
         metrics["microTestingLoss"] = base_summary.micro_loss
         metrics["testingLossCi95"] = base_summary.ci95
         metrics["testingLossCategories"] = base_summary.to_status_categories()
@@ -720,6 +737,21 @@ def run_continuous(args: argparse.Namespace) -> int:
         if not metrics["testingLossHistory"]:
             metrics["testingLossHistory"] = [t_loss]
             metrics["testingLossStepIndices"] = [max(0, len(metrics["lossHistory"]) - 1)]
+        _atomic_write_json(metrics_path, metrics)
+    elif (
+        metrics.get("liveTestingLoss") is not None
+        and (
+            metrics.get("bestTestingLoss") is None
+            or float(metrics["bestTestingLoss"]) < float(metrics["liveTestingLoss"]) - 1e-6
+        )
+    ):
+        # Process starts from live weights (best_cpu_sd == live); bestTestingLoss cannot start below liveTestingLoss
+        log(
+            f"Re-anchoring stale bestTestingLoss ({metrics.get('bestTestingLoss')}) to loaded liveTestingLoss "
+            f"({float(metrics['liveTestingLoss']):.4f}) at session start."
+        )
+        metrics["bestTestingLoss"] = float(metrics["liveTestingLoss"])
+        metrics["bestTaskLosses"] = dict(metrics.get("liveTaskLosses") or {})
         _atomic_write_json(metrics_path, metrics)
 
     if (
@@ -788,10 +820,14 @@ def run_continuous(args: argparse.Namespace) -> int:
     round_num = int(metrics["round"])
     global_step = int(metrics["globalStep"])
     loss_history: List[float] = list(metrics.get("lossHistory", []))
+    loss_step_indices: List[int] = list(metrics.get("lossStepIndices", []))
     test_loss_history: List[float] = list(metrics.get("testingLossHistory", []))
     test_step_indices: List[int] = list(metrics.get("testingLossStepIndices", []))
-
+    if len(loss_step_indices) != len(loss_history):
+        start_g = max(0, global_step - len(loss_history))
+        loss_step_indices = [start_g + i for i in range(len(loss_history))]
     round_counter_session = 0
+    prev_round_restored = bool(metrics.pop("pendingReloadRestored", False))
     prefetch_pool: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(max_workers=1) if prefetch_enabled else None
     prefetch_future: Optional[Future] = None
     prefetched_round_num: Optional[int] = None
@@ -943,8 +979,11 @@ def run_continuous(args: argparse.Namespace) -> int:
                             fval = round(float(lv), 4)
                             round_losses.append(fval)
                             loss_history.append(fval)
+                            loss_step_indices.append(int(global_step + int(state.global_step) - 1))
                             if len(loss_history) > 120:
                                 del loss_history[:-120]
+                            if len(loss_step_indices) > 120:
+                                del loss_step_indices[:-120]
                             if metrics.get("startLoss") is None:
                                 metrics["startLoss"] = fval
                             if metrics.get("bestTrainLoss") is None or fval < float(metrics["bestTrainLoss"]):
@@ -953,6 +992,8 @@ def run_continuous(args: argparse.Namespace) -> int:
                             patch["startLoss"] = metrics["startLoss"]
                             patch["bestLoss"] = metrics["bestTrainLoss"]
                             patch["lossHistory"] = list(loss_history)
+                            patch["lossStepIndices"] = list(loss_step_indices)
+                            patch["lossHistoryStartStep"] = loss_step_indices[0] if loss_step_indices else 0
                             patch["stageDetail"] = f"Round {round_num} • Step {int(state.global_step)}/{self.r_steps} • loss={fval:.4f}"
                         update_status(status_path, **patch)
 
@@ -1081,14 +1122,16 @@ def run_continuous(args: argparse.Namespace) -> int:
                 ),
             )
             best_task_ref = metrics.get("bestTaskLosses") or metrics.get("liveTaskLosses") or {}
-            anchor_summary, anchor_sec = evaluate_testing_loss(
-                model,
-                test_tensors,
-                pad_token_id=eval_pad_id,
-                eval_batch_size=eval_batch_size,
-                category_weights=eval_cat_weights,
-                ref_task_losses=best_task_ref,
-            )
+            try:
+                anchor_summary, anchor_sec = evaluate_testing_loss(
+                    model, test_tensors, pad_token_id=eval_pad_id, eval_batch_size=eval_batch_size,
+                    category_weights=eval_cat_weights, ref_task_losses=best_task_ref,
+                )
+            except Exception as eval_exc:
+                if is_cuda_oom_error(eval_exc):
+                    log(f"Anchor eval CUDA OOM ({type(eval_exc).__name__}); exiting code {EXIT_OOM_STEPDOWN} for VRAM profile step-down.")
+                    return EXIT_OOM_STEPDOWN
+                raise
 
             fresh_summary: Optional[eval_metrics.EvalSummary] = None
             fresh_sec = 0.0
@@ -1097,13 +1140,16 @@ def run_continuous(args: argparse.Namespace) -> int:
                     fresh_rows = load_jsonl_rows(fresh_path)
                     fresh_tensors = prepare_frozen_test_tensors(fresh_rows, tokenizer, eval_max_seq_len)
                     if fresh_tensors:
-                        fresh_summary, fresh_sec = evaluate_testing_loss(
-                            model,
-                            fresh_tensors,
-                            pad_token_id=eval_pad_id,
-                            eval_batch_size=eval_batch_size,
-                            category_weights=eval_cat_weights,
-                        )
+                        try:
+                            fresh_summary, fresh_sec = evaluate_testing_loss(
+                                model, fresh_tensors, pad_token_id=eval_pad_id,
+                                eval_batch_size=eval_batch_size, category_weights=eval_cat_weights,
+                            )
+                        except Exception as fresh_exc:
+                            if is_cuda_oom_error(fresh_exc):
+                                log(f"Fresh eval CUDA OOM ({type(fresh_exc).__name__}); exiting code {EXIT_OOM_STEPDOWN} for VRAM step-down.")
+                                return EXIT_OOM_STEPDOWN
+                            raise
             finally:
                 freed_fresh = dataset_stream.cleanup_fresh_eval_data(fresh_path)
                 if freed_fresh > 0:
@@ -1132,7 +1178,7 @@ def run_continuous(args: argparse.Namespace) -> int:
             test_loss_history.append(test_loss)
             if len(test_loss_history) > 120:
                 del test_loss_history[:-120]
-            test_step_indices.append(max(0, len(loss_history) - 1))
+            test_step_indices.append(max(0, int(global_step) - 1))
             if len(test_step_indices) > 120:
                 del test_step_indices[:-120]
 
@@ -1151,7 +1197,7 @@ def run_continuous(args: argparse.Namespace) -> int:
 
             is_better, better_reason = eval_metrics.is_statistically_better(anchor_summary, prev_best)
             if is_better:
-                cand_ver = best_candidate_version or next_candidate_version(adapters_dir)
+                cand_ver = best_candidate_version or next_candidate_version(adapters_dir, metrics=metrics, active_version=active_ver)
                 save_best_peft(cand_ver)
                 best_cpu_sd = {k: v.detach().cpu().clone() for k, v in get_peft_model_state_dict(model).items()}
                 metrics["bestTestingLoss"] = test_loss
@@ -1190,7 +1236,7 @@ def run_continuous(args: argparse.Namespace) -> int:
                 round_steps=steps_this_round,
                 reuse=gold_reuse_fraction,
                 chunk_epochs=chunk_epochs,
-                restored=False,
+                restored=prev_round_restored,
                 is_baseline=False,
             )
             eff_sigma_floor = max(fit_cfg.sigma_floor, float(anchor_summary.paired_se or 0.0))
@@ -1213,6 +1259,7 @@ def run_continuous(args: argparse.Namespace) -> int:
                 restored_this_round = True
                 base_lr = max(min_lr, base_lr * lr_decay)
                 log(f"Observe-mode overfit guard: restored best PEFT weights & decayed LR -> {base_lr:.2e}")
+            prev_round_restored = restored_this_round
 
             gd_str = f"{fit_verdict.signals.gap_delta:+.3f}" if fit_verdict.signals.gap_delta is not None else "n/a"
             log(
@@ -1229,6 +1276,8 @@ def run_continuous(args: argparse.Namespace) -> int:
             metrics["currentRoundSteps"] = round_steps
             metrics["currentReuseFraction"] = gold_reuse_fraction
             metrics["lossHistory"] = list(loss_history)
+            metrics["lossStepIndices"] = list(loss_step_indices)
+            metrics["lossHistoryStartStep"] = loss_step_indices[0] if loss_step_indices else 0
             metrics["testingLossHistory"] = list(test_loss_history)
             metrics["testingLossStepIndices"] = list(test_step_indices)
             metrics["fit"] = fit_control.serialize_fit_envelope(fit_env)
@@ -1257,6 +1306,10 @@ def run_continuous(args: argparse.Namespace) -> int:
                 evalSchemaVersion=eval_schema_version,
                 testingLossHistory=list(test_loss_history),
                 testingLossStepIndices=list(test_step_indices),
+                lossStepIndices=list(loss_step_indices),
+                lossHistoryStartStep=loss_step_indices[0] if loss_step_indices else 0,
+                consecutiveRejections=int(metrics.get("consecutiveRejections", 0) or 0),
+                maxConsecutiveRejections=int(cfg.get("max_consecutive_rejections", 3)),
                 evalLossHistory=list(test_loss_history),
                 improvedSincePromote=int(metrics.get("improvedSincePromote", 0)),
                 diskFreedGb=round(float(metrics["diskFreedGb"]), 2),
@@ -1315,7 +1368,19 @@ def run_continuous(args: argparse.Namespace) -> int:
                             f"[{audit_summary.category_compact_str()}]"
                         )
                         if best_candidate_dir.is_dir() and not (best_candidate_dir / "promoted.ok").is_file():
-                            shutil.rmtree(best_candidate_dir, ignore_errors=True)
+                            _, q_freed = adapter_state.quarantine_rejected_adapter(
+                                adapters_dir,
+                                str(best_candidate_version),
+                                {
+                                    "stage": "sealed_blind_audit",
+                                    "reason": audit_reason,
+                                    "auditLoss": audit_summary.macro_loss,
+                                    "liveAuditLoss": live_audit_val,
+                                    "auditPairedZ": audit_summary.paired_z,
+                                },
+                                keep_rejected_count=int(cfg.get("keep_rejected_count", 2)),
+                            )
+                            metrics["diskFreedGb"] = round(float(metrics["diskFreedGb"]) + q_freed, 3)
                         best_candidate_dir = None
                         best_candidate_version = None
                         has_unpromoted_best = False
@@ -1377,9 +1442,9 @@ def run_continuous(args: argparse.Namespace) -> int:
                     return EXIT_PROMOTE_AND_CONTINUE
                 # Blind Audit blocked promotion (exam overfitting guard): keep training cleanly!
 
-        if has_unpromoted_best and best_candidate_dir is not None and (args.max_rounds <= 0 or is_stop_requested(cfg)):
+        if has_unpromoted_best and best_candidate_dir is not None and (args.max_rounds <= 0 or is_stop_requested(cfg) or getattr(args, "stage_on_exit", False)):
             if _run_sealed_blind_audit_and_stage("exit"):
-                return EXIT_PROMOTE_AND_STOP
+                return EXIT_PROMOTE_AND_STOP if (is_stop_requested(cfg) or getattr(args, "stage_on_exit", False)) else EXIT_PROMOTE_AND_CONTINUE
         return EXIT_CLEAN_STOP
     finally:
         # Clean up any unused prefetched round bundle & thread pool
@@ -1400,6 +1465,10 @@ def run_continuous(args: argparse.Namespace) -> int:
                 pass
         # Ensure clean memory & GPU release before returning to supervisor
         try:
+            dataset_stream.cleanup_round_data(None, cfg)
+        except Exception:
+            pass
+        try:
             del model
         except Exception:
             pass
@@ -1416,6 +1485,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", default=r"A:\qwen4-lora\config.json")
     p.add_argument("--max-rounds", type=int, default=0, help="Optional cap for bounded testing (0 = infinite)")
     p.add_argument("--profile-index", type=int, default=0, help="Starting index into gpu_saturation_profiles")
+    p.add_argument("--stage-on-exit", action="store_true", help="Stage unpromoted best candidate for export/eval when --max-rounds exits")
     return p
 
 

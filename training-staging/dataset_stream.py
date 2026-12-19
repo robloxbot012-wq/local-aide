@@ -956,6 +956,19 @@ def cleanup_round_data(round_path: Optional[Path], cfg: Dict[str, Any]) -> int:
             except Exception:
                 pass
 
+    # On startup/shutdown sweep (round_path is None), delete downloaded HF caches when configured
+    if round_path is None and bool(cfg.get("clean_hf_cache_on_exit", False)):
+        for sub in ("datasets", "hub", "xet"):
+            sp = hf_home / sub
+            if sp.is_dir():
+                for root, _, files in os.walk(sp):
+                    for fn in files:
+                        try:
+                            freed_bytes += (Path(root) / fn).stat().st_size
+                        except Exception:
+                            pass
+                shutil.rmtree(sp, ignore_errors=True)
+
     # Sweep any accidental trainer checkpoints
     ckpt_dir = Path(cfg.get("adapters_dir", r"A:\qwen4-lora\adapters")) / "_checkpoints"
     if ckpt_dir.is_dir():

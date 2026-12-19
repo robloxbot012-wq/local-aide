@@ -120,6 +120,12 @@ public sealed class LossHistoryStore
 
     public string StoragePath => _storagePath;
 
+    internal LossHistoryStore(string storagePath)
+    {
+        _storagePath = storagePath;
+        LoadFromDisk();
+    }
+
     public LossHistoryStore(bool isServerHost)
     {
         if (isServerHost && Directory.Exists(@"A:\qwen4-lora"))
@@ -189,7 +195,7 @@ public sealed class LossHistoryStore
                     LoraConfig = (ts.LoraConfigSummary ?? "").Trim(),
                     Round = ts.Round,
                     ElapsedSec = Math.Max(0, ts.ElapsedSec),
-                    Promoted = string.Equals(ts.State, "promoted", StringComparison.OrdinalIgnoreCase) || ts.PromotedCount > 0,
+                    Promoted = string.Equals(ts.State, "promoted", StringComparison.OrdinalIgnoreCase),
                     AaScore = ts.CurrentIntelligenceScore,
                     TrainLosses = train,
                     TestLosses = test,
@@ -207,8 +213,9 @@ public sealed class LossHistoryStore
                     existing.TrainLosses = train;
                     changed = true;
                 }
-                if (test.Count > existing.TestLosses.Count ||
-                    (test.Count == existing.TestLosses.Count && test.Count > 0 && Math.Abs(test[^1] - existing.TestLosses[^1]) > 1e-6))
+                if (test.Count != existing.TestLosses.Count ||
+                    (test.Count > 0 && Math.Abs(test[^1] - existing.TestLosses[^1]) > 1e-6) ||
+                    !testSteps.SequenceEqual(existing.TestStepIndices))
                 {
                     existing.TestLosses = test;
                     existing.TestStepIndices = testSteps;
@@ -236,7 +243,7 @@ public sealed class LossHistoryStore
                     existing.ElapsedSec = ts.ElapsedSec;
                     changed = true;
                 }
-                bool isPromoted = string.Equals(ts.State, "promoted", StringComparison.OrdinalIgnoreCase) || ts.PromotedCount > 0;
+                bool isPromoted = string.Equals(ts.State, "promoted", StringComparison.OrdinalIgnoreCase);
                 if (isPromoted && !existing.Promoted)
                 {
                     existing.Promoted = true;
@@ -422,11 +429,10 @@ public sealed class LossHistoryStore
 
             if (sess.FitTimeline != null && sess.FitTimeline.Count > 0)
             {
-                int maxLocal = Math.Max(0, Math.Max(sTrain.Count, sTest.Count) - 1);
                 foreach (var pt in sess.FitTimeline.OrderBy(p => p.Round))
                 {
-                    int gStart = offset + Math.Clamp(pt.StepStart, 0, maxLocal);
-                    int gEnd = offset + Math.Clamp(Math.Max(pt.StepStart, pt.StepEnd), 0, maxLocal);
+                    int gStart = offset + Math.Max(0, pt.StepStart);
+                    int gEnd = offset + Math.Max(Math.Max(0, pt.StepStart), pt.StepEnd);
                     if (fitRegions.Count > 0 &&
                         !pt.IsPartial &&
                         !fitRegions[^1].IsPartial &&
