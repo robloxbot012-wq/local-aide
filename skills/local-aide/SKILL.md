@@ -51,3 +51,10 @@ Routes heavy code reading, search, git diffs, summaries, batched edits, and back
 - **Re-configure IDE Hooks Safely (Merge-Only):** `node scripts/install-config.mjs --root <local-aide-dir>`.
 - **Disable Post-Compress Temporarily:** `LOCAL_AIDE_DISABLE_POST_COMPRESS=1`.
 - **Session Opt-Out:** Prefix a chat message with `/local-aide`.
+
+## Training Pipeline & Auto-Cleanup Safeguards
+- **Promoted Parity:** Resumes only from `active-model.json` + `promoted.ok` + PEFT shape parity (ignores stale `adapters/latest.txt`).
+- **Isolated Eval & Hard AA Gate:** Evaluates `live` vs `candidate` on isolated `127.0.0.1:11439` native Ollama (rejecting `*-llama-router`) via 88-probe side-by-side AA non-regression (`probe_grader.py`), keeping `OLLAMA_HOST` isolated and failing closed on `EvalInfraError`.
+- **Rebrand & Auto-Cleanup:** Promotions overwrite `qwen4-35b-a3b:iq4xs` and remove non-live tags; post-run cleanup (`cleanup-storage.ps1` + `dataset_stream.py`) deletes `round_tmp`, `hf-cache\{datasets,hub,xet}`, `train.jsonl`, `holdout.jsonl`, rejected adapters (`keep_rejected_count: 0`), and old promoted adapters (`keep_promoted_peft_count: 1`).
+- **Engine Handoff & Rejection Circuit:** `switch-engine.mjs --ensure` reloads on digest drift and checks PID-alive `run-lock.json` / active training state; 3 consecutive rejections pause continuous mode (`paused_rejections`), blocking `AutoResume` and showing amber/red status on Monitor.
+- **Deploy & Parity:** Use `training-staging/deploy-training.ps1` (excludes `engine/engine-config.json`) and `node scripts/verify-training-parity.mjs`.

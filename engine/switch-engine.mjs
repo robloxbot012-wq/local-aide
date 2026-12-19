@@ -346,10 +346,16 @@ async function main() {
     return;
   }
   if (hasFlag("--ensure")) {
-    const lk = readJsonSafe("A:\\qwen4-lora\\state\\run-lock.json");
+    const lkPath = "A:\\qwen4-lora\\state\\run-lock.json";
+    const lk = readJsonSafe(lkPath);
+    let lockAlive = false;
+    if (lk && Number(lk.pid) > 0) {
+      try { process.kill(Number(lk.pid), 0); lockAlive = true; } catch (e) { if (e?.code === "EPERM") lockAlive = true; }
+      if (!lockAlive) { try { unlinkSync(lkPath); } catch {} }
+    }
     const ts = readJsonSafe("A:\\qwen4-lora\\state\\training-status.json");
     const tsState = String(ts?.state || "").toLowerCase();
-    const lockActive = Boolean(lk && Number(lk.pid) > 0) || tsState === "running" || tsState === "evaluating" || tsState === "training";
+    const lockActive = lockAlive || tsState === "running" || tsState === "evaluating" || tsState === "training";
     if (lockActive && !hasFlag("--force")) {
       console.log(JSON.stringify({ action: "ensure", skipped: true, reason: "training_or_diag_active", state: tsState || "run_lock" }));
       return;
