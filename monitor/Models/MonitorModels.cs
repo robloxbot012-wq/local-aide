@@ -136,6 +136,9 @@ public sealed class TrainingStatus
     [JsonPropertyName("testingLossStepIndices")] public List<int> TestingLossStepIndices { get; set; } = new();
     [JsonPropertyName("lossStepIndices")] public List<int> LossStepIndices { get; set; } = new();
     [JsonPropertyName("lossHistoryStartStep")] public int LossHistoryStartStep { get; set; }
+    [JsonPropertyName("globalStep")] public int GlobalStep { get; set; }
+    [JsonPropertyName("completedRounds")] public int CompletedRounds { get; set; }
+    [JsonPropertyName("highestVersionNum")] public int HighestVersionNum { get; set; }
     [JsonPropertyName("candidateVersion")] public string CandidateVersion { get; set; } = "";
     [JsonPropertyName("consecutiveRejections")] public int ConsecutiveRejections { get; set; }
     [JsonPropertyName("maxConsecutiveRejections")] public int MaxConsecutiveRejections { get; set; } = 3;

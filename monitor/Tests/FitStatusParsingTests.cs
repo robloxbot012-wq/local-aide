@@ -185,6 +185,9 @@ public sealed class FitStatusParsingTests
           ""maxConsecutiveRejections"": 3,
           ""loopHealth"": ""paused_rejections"",
           ""lossHistoryStartStep"": 42,
+          ""globalStep"": 320,
+          ""completedRounds"": 16,
+          ""highestVersionNum"": 14,
           ""lossStepIndices"": [42, 43, 44],
           ""diskWarnings"": [""LOW_DISK (C:\\): 29.2 GB free < 40.0 GB threshold""],
           ""aaProbeDelta"": { ""suiteHash"": ""sha256:abc"", ""probeCount"": 88, ""liveRaw"": 40.0, ""candRaw"": 39.5, ""rawDelta"": -0.5, ""wins"": 2, ""losses"": 3, ""ties"": 83 }
@@ -194,6 +197,9 @@ public sealed class FitStatusParsingTests
         Assert.Equal("v16", ts.CandidateVersion);
         Assert.Equal(3, ts.ConsecutiveRejections);
         Assert.Equal(42, ts.LossHistoryStartStep);
+        Assert.Equal(320, ts.GlobalStep);
+        Assert.Equal(16, ts.CompletedRounds);
+        Assert.Equal(14, ts.HighestVersionNum);
         Assert.Equal(new[] { 42, 43, 44 }, ts.LossStepIndices);
         Assert.Single(ts.DiskWarnings);
         Assert.NotNull(ts.AaProbeDelta);

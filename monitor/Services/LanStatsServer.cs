@@ -229,6 +229,20 @@ public sealed class LanStatsServer : IDisposable
         {
             HydrateIntelligenceScores(status);
         }
+        // Hydrate cumulative batches/steps and latest candidate version from continuous-metrics.json if missing
+        try
+        {
+            const string metricsPath = @"A:\qwen4-lora\state\continuous-metrics.json";
+            if ((status.GlobalStep == 0 || status.CompletedRounds == 0 || status.HighestVersionNum == 0) && File.Exists(metricsPath))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(metricsPath, Encoding.UTF8));
+                var r = doc.RootElement;
+                if (status.GlobalStep == 0 && r.TryGetProperty("globalStep", out var gs) && gs.TryGetInt32(out var gsv)) status.GlobalStep = gsv;
+                if (status.CompletedRounds == 0 && r.TryGetProperty("round", out var rd) && rd.TryGetInt32(out var rdv)) status.CompletedRounds = rdv;
+                if (status.HighestVersionNum == 0 && r.TryGetProperty("highestVersionNum", out var hv) && hv.TryGetInt32(out var hvv)) status.HighestVersionNum = hvv;
+            }
+        }
+        catch { }
 
         status.ContinuousEnabled = ReadContinuousModeEnabled();
         status.StopRequested = File.Exists(StopFlagPath);
@@ -465,6 +479,9 @@ public sealed class LanStatsServer : IDisposable
         s.TestingLossStepIndices = GetIntList("testingLossStepIndices");
         s.LossStepIndices = GetIntList("lossStepIndices");
         s.LossHistoryStartStep = GetInt("lossHistoryStartStep") ?? 0;
+        s.GlobalStep = GetInt("globalStep") ?? 0;
+        s.CompletedRounds = GetInt("completedRounds") ?? 0;
+        s.HighestVersionNum = GetInt("highestVersionNum") ?? 0;
         s.CandidateVersion = GetStr("candidateVersion");
         s.ConsecutiveRejections = GetInt("consecutiveRejections") ?? 0;
         s.MaxConsecutiveRejections = GetInt("maxConsecutiveRejections") ?? 3;

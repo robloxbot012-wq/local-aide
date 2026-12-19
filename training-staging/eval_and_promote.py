@@ -456,13 +456,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                 report["aa_gate_reason"] = aa_gate_reason
 
             audit_ok = True
+            audit_reason = "no_live_audit_baseline"
             if args.audit_loss is not None and args.live_audit_loss is not None:
-                audit_ok = not eval_metrics.is_audit_loss_regressed(
+                audit_regressed, audit_reason = eval_metrics.is_audit_loss_regressed(
                     float(args.audit_loss),
                     float(args.live_audit_loss),
                     paired_se=args.audit_paired_se,
                     paired_z=args.audit_paired_z,
                 )
+                audit_ok = not audit_regressed
+            report["audit_reason"] = audit_reason
 
             prev_tag = f"{args.candidate_tag}-prev"
             has_prev = False

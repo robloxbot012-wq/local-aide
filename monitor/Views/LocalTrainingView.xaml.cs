@@ -468,8 +468,14 @@ public partial class LocalTrainingView : UserControl
         string baseModel = string.IsNullOrWhiteSpace(ts.BaseModelLabel) ? "—" : ts.BaseModelLabel;
         string loraCfg = string.IsNullOrWhiteSpace(ts.LoraConfigSummary) ? "—" : ts.LoraConfigSummary;
         string datasetStr = (ts.DatasetRows > 0 || ts.HoldoutRows > 0) ? $"{ts.DatasetRows:N0} train / {ts.HoldoutRows:N0} holdout" : "—";
-        string candidateVer = string.IsNullOrWhiteSpace(ts.AdapterVersion) ? "—" : ts.AdapterVersion;
+        string candidateVer = !string.IsNullOrWhiteSpace(ts.CandidateVersion)
+            ? ts.CandidateVersion
+            : (ts.HighestVersionNum > 0 ? $"v{ts.HighestVersionNum}" : (string.IsNullOrWhiteSpace(ts.AdapterVersion) ? "—" : ts.AdapterVersion));
         string activeVer = string.IsNullOrWhiteSpace(ts.ActiveVersion) ? "base" : ts.ActiveVersion;
+        int roundsDone = ts.CompletedRounds > 0 ? ts.CompletedRounds : Math.Max(0, ts.Round > 0 ? ts.Round - 1 : 0);
+        string batchesDetail = ts.GlobalStep > 0
+            ? $"{roundsDone} rounds • {ts.GlobalStep:N0} batches/steps"
+            : (roundsDone > 0 ? $"{roundsDone} rounds" : "—");
         string baseScoreStr = ts.BaselineScore.HasValue ? $"{ts.BaselineScore.Value:0.##}" : "—";
         string lastScoreStr = ts.LastScore.HasValue ? $"{ts.LastScore.Value:0.##}" : "—";
         string baseIntelVal = ts.BaseIntelligenceScore.HasValue ? $"{ts.BaseIntelligenceScore.Value:0.0}" : "—";
@@ -494,7 +500,7 @@ public partial class LocalTrainingView : UserControl
             : "—";
         string ctrlSummary = ts.Fit?.Controller?.LastEvent?.Label
             ?? (ts.Fit?.Controller != null ? $"{ts.Fit.Controller.Mode} • {ts.Fit.Controller.Phase}" : "—");
-        string fp = $"{tState}|{baseModel}|{loraCfg}|{datasetStr}|{candidateVer}|{syncDetail}|{contModeStr}|{testLossDetail}|{storageDetail}|{baseScoreStr}|{lastScoreStr}|{baseIntelVal}|{curIntelVal}|{intelPillars}|{fitSummary}|{ctrlSummary}|{lastResult}";
+        string fp = $"{tState}|{baseModel}|{loraCfg}|{datasetStr}|{batchesDetail}|{candidateVer}|{syncDetail}|{contModeStr}|{testLossDetail}|{storageDetail}|{baseScoreStr}|{lastScoreStr}|{baseIntelVal}|{curIntelVal}|{intelPillars}|{fitSummary}|{ctrlSummary}|{lastResult}|{ts.ConsecutiveRejections}|{ts.LoopHealth}";
         if (fp == _lastRunDetailsFingerprint && RunDetailsPanel.Children.Count > 0) return;
         _lastRunDetailsFingerprint = fp;
 
@@ -590,8 +596,9 @@ public partial class LocalTrainingView : UserControl
         AddDetailRow("Blind Audit (128)", auditDetail, auditBrush, true);
         AddDetailRow("Fit Verdict", fitSummary, ts.Fit != null ? (Brush)FindResource(ts.Fit.State.ToLowerInvariant() switch { "healthy" => "FitHealthy", "overfitting" => "FitOverfit", "underfitting" => "FitUnderfit", "plateau" => "FitPlateau", _ => "FitWarming" }) : textSecondary, true);
         AddDetailRow("Auto-Controller", ctrlSummary, ctrlSummary == "—" ? textSecondary : textPrimary, true);
-        AddDetailRow("Candidate Version", candidateVer, candidateVer == "—" ? textSecondary : accentPurple, true);
-        AddDetailRow("Local-Aide Sync", syncDetail, activeVer == "base" ? accentBlue : accentGreen, true);
+        AddDetailRow("Training Batches", batchesDetail, ts.GlobalStep > 0 ? accentCyan : textSecondary, true);
+        AddDetailRow("Current Version", syncDetail, activeVer == "base" ? accentBlue : accentGreen, true);
+        AddDetailRow("Latest Version", candidateVer == "—" ? activeVer : $"{candidateVer}{(string.Equals(candidateVer, activeVer, StringComparison.OrdinalIgnoreCase) ? " (live)" : " (candidate)")}", candidateVer == "—" ? textSecondary : accentPurple, true);
         AddDetailRow("Storage & Ollama", storageDetail, accentBlue, true);
         AddDetailRow("Intelligence (AA)", intelDisplay, intelBrush, true);
         AddDetailRow("AA Pillars (25% ea)", intelPillars, intelPillars == "—" ? textSecondary : textPrimary, true);

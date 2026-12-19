@@ -116,6 +116,31 @@ class EvalMetricsTests(unittest.TestCase):
         ok_tiny, _ = ep.evaluate_aa_promotion_gate(32.499, 32.5, 100.0, 100.0)
         self.assertFalse(ok_tiny)
 
+    def test_eval_and_promote_unpacks_audit_tuple_not_always_false(self) -> None:
+        import json, tempfile
+        from pathlib import Path
+        from unittest import mock
+        import eval_and_promote as ep, aa_intelligence_eval as aa
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            probes = root / "p.jsonl"; probes.write_text('{"id":"p1","prompt":"hi","check":{"type":"regex","must_match":["ok"]}}\n', encoding="utf-8")
+            cfg = root / "cfg.json"; cfg.write_text(json.dumps({"adapters_dir": str(root / "ad"), "active_model_file": str(root / "am.json"), "continuous_metrics_file": str(root / "cm.json")}), encoding="utf-8")
+            fake_eval = {"score": 100.0, "passed": 1, "total": 1, "results": []}
+            with mock.patch.object(aa, "assert_native_ollama", return_value="0.40.22"), \
+                 mock.patch.object(ep, "ensure_base_snapshot", return_value={"status": "ok"}), \
+                 mock.patch.object(ep, "evaluate_model", return_value=fake_eval), \
+                 mock.patch.object(ep, "list_ollama_tags", return_value=["qwen4-35b-a3b:iq4xs-cand"]), \
+                 mock.patch.object(ep, "get_model_digest", return_value="abc"), \
+                 mock.patch.object(ep, "cleanup_non_live_qwen4_tags", return_value=1), \
+                 mock.patch.object(ep, "status_writer", None):
+                rc = ep.main(["--config", str(cfg), "--version", "v13", "--candidate-tag", "qwen4-35b-a3b:iq4xs-cand", "--probes", str(probes), "--reports-dir", str(root / "rep"), "--skip-aa", "--dry-run", "--audit-loss", "0.6422", "--live-audit-loss", "0.6636", "--audit-paired-z", "-7.49"])
+                self.assertEqual(rc, 0)
+                rep = json.loads((root / "rep" / "latest.json").read_text(encoding="utf-8"))
+                self.assertEqual(rep["decision"], "would_promote")
+                ep.main(["--config", str(cfg), "--version", "v13", "--candidate-tag", "qwen4-35b-a3b:iq4xs-cand", "--probes", str(probes), "--reports-dir", str(root / "rep"), "--skip-aa", "--dry-run", "--audit-loss", "0.6800", "--live-audit-loss", "0.6636", "--audit-paired-z", "3.2"])
+                rep2 = json.loads((root / "rep" / "latest.json").read_text(encoding="utf-8"))
+                self.assertIn("rejected_blind_audit_regression", rep2["decision"])
+
 
 if __name__ == "__main__":
     unittest.main()
